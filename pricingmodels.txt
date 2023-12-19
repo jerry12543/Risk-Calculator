@@ -1,0 +1,5 @@
+Integrate the probability curve
+
+Monte Carlo simulations
+
+Binomial option pricing model

@@ -1,0 +1,5 @@
+url = "https://finance.yahoo.com/quote/{}"
+price = "Fw(b) Fz(36px) Mb(-4px) D(ib)"
+name = "D(ib) Fz(18px)"
+table1 = "D(ib) W(1/2) Bxz(bb) Pend(12px) Va(t) ie-7_D(i) smartphone_D(b) smartphone_W(100%) smartphone_Pend(0px) smartphone_BdY smartphone_Bdc($seperatorColor)"
+table2 = "D(ib) W(1/2) Bxz(bb) Pstart(12px) Va(t) ie-7_D(i) ie-7_Pos(a) smartphone_D(b) smartphone_W(100%) smartphone_Pstart(0px) smartphone_BdB smartphone_Bdc($seperatorColor)"
