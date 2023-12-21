@@ -11,11 +11,26 @@ class Plot:
         self.points = points
         self.init_plot(title, x_range, y_range)
     def init_plot(self, title, x_range, y_range):
-        self.figure = plt.figure(title)
+        self.figure = plt.figure(title, facecolor = "black")
         axes = plt.subplot(1, 1, 1)
+
+        axes.set_facecolor("black")
+        
+        axes.spines['top'].set_color("grey")
+        axes.spines['right'].set_color("grey")
+        axes.spines['bottom'].set_color("white")
+        axes.spines['left'].set_color("white")
+
         axes.set_xlim(x_range[0], x_range[1])
         axes.set_ylim(y_range[0], y_range[1])
-        axes.grid(which="both")
+
+        axes.grid(color = "grey", linewidth = 0.4, which="both")
+        
+        axes.xaxis.label.set_color("white")
+        axes.yaxis.label.set_color("white")
+        axes.tick_params(axis='x', colors='grey')
+        axes.tick_params(axis='y', colors='grey') 
+
         self.axes = axes
 
         self._update_plot()
@@ -112,10 +127,3 @@ class Plot:
 
 if __name__ == "__main__":
     plot = Plot("MSFT")
-
-
-
-
-
-
-
