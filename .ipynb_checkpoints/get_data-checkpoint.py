@@ -30,3 +30,6 @@ def table_data(ticker, soup: BeautifulSoup = None):
         rowData = row.find_all("td")
         data[rowData[0].text] = rowData[1].text
     return data
+def options_data(ticker):
+    
+    
