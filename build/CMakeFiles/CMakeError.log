@@ -1,0 +1,16 @@
+Performing C++ SOURCE FILE Test HAS_FLTO_THIN failed with the following output:
+Change Dir: /Users/jerryzhu/Programming/Risk_Calculator/build/CMakeFiles/CMakeTmp
+
+Run Build Command(s):/usr/bin/make cmTC_dc047/fast && /Library/Developer/CommandLineTools/usr/bin/make  -f CMakeFiles/cmTC_dc047.dir/build.make CMakeFiles/cmTC_dc047.dir/build
+Building CXX object CMakeFiles/cmTC_dc047.dir/src.cxx.o
+/usr/bin/clang++ -DHAS_FLTO_THIN  -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX14.0.sdk   -flto -o CMakeFiles/cmTC_dc047.dir/src.cxx.o -c /Users/jerryzhu/Programming/Risk_Calculator/build/CMakeFiles/CMakeTmp/src.cxx
+Linking CXX executable cmTC_dc047
+/Applications/CMake.app/Contents/bin/cmake -E cmake_link_script CMakeFiles/cmTC_dc047.dir/link.txt --verbose=1
+/usr/bin/clang++  -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX14.0.sdk -Wl,-search_paths_first -Wl,-headerpad_max_install_names CMakeFiles/cmTC_dc047.dir/src.cxx.o -o cmTC_dc047  -flto= 
+clang: error: unsupported argument '' to option '-flto='
+make[1]: *** [cmTC_dc047] Error 1
+make: *** [cmTC_dc047/fast] Error 2
+
+
+Source file was:
+int main() { return 0; }

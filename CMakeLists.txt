@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.5)
+project(risk_calculator)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -I/opt/homebrew/Frameworks/Python.framework/Headers/include")
+add_subdirectory(pybind11)
+pybind11_add_module(calculate_splines calculate_splines.cpp)

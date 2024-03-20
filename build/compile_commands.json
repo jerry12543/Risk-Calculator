@@ -1,0 +1,7 @@
+[
+{
+  "directory": "/Users/jerryzhu/programming/Risk_Calculator/build",
+  "command": "/usr/bin/clang++ -Dcalculate_splines_EXPORTS -isystem /Users/jerryzhu/programming/Risk_Calculator/pybind11/include -isystem /opt/homebrew/opt/python@3.11/Frameworks/Python.framework/Versions/3.11/include/python3.11  -I/opt/homebrew/Frameworks/Python.framework/Headers/include -g -arch arm64 -isysroot /Library/Developer/CommandLineTools/SDKs/MacOSX14.0.sdk -fPIC -fvisibility=hidden -std=gnu++11 -o CMakeFiles/calculate_splines.dir/calculate_splines.cpp.o -c /Users/jerryzhu/programming/Risk_Calculator/calculate_splines.cpp",
+  "file": "/Users/jerryzhu/programming/Risk_Calculator/calculate_splines.cpp"
+}
+]
