@@ -65,5 +65,7 @@ def process_options_data(options_data):
     options_data = options_data.rename(columns = {'type': 'mid', 'mid': 'type'})
     today = pd.Timestamp.today().normalize()
     options_data['TTE (days)'] = (pd.to_datetime(options_data['expiration']).dt.normalize() - today).dt.days
+    mask = options_data['TTE (days)'] != 0
+    options_data = options_data[mask]
     options_data = options_data.drop(columns=['bid', 'ask', 'lastPrice', 'impliedVolatility', 'contractSymbol', 'lastTradeDate', 'change', 'percentChange', 'volume', 'openInterest', 'inTheMoney', 'contractSize', 'currency', 'expiration'])
-    return options_data
+    return options_data.reset_index(drop = True)
