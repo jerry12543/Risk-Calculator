@@ -1,71 +1,151 @@
+"""This module contains utility functions for fetching and processing stock data."""
+
 import yfinance as yf
 import pandas as pd
-import numpy as np
-from datetime import datetime
-from datetime import date
+from concurrent.futures import ThreadPoolExecutor
+import logging
 
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
-def __get_local__ (symbol, type, force):
+def _get_local (symbol: str, data_type: str, force: bool) -> pd.DataFrame:
+        """Retrieve local data stored in HDF5 file."""
+        logger.debug(f"Attempting to retrieve {data_type} for {symbol} (force={force})...")
         if force:
+            logger.warning("Force scrape triggered. Data will not be retrieved locally.")
             raise Exception("forcing scrape")
-        with pd.HDFStore("{}_needed_data.h5".format(symbol)) as store:
-            return store[type]
+        try:
+            with pd.HDFStore(f"{symbol}_needed_data.h5") as store:
+                return store[data_type]
+        except (FileNotFoundError, KeyError):
+            logger.error(f"{data_type} not found in local storage for {symbol}.")
+            raise
 
-# returns selected options data in the form of a pd.DataFrame
-# force = True forces a scrape, force = False uses locally stored data if it exists
-def get_options_data(symbol, process = False, force = False):
-    try:
-        options_data = __get_local__ (symbol, 'options_data', force) if not process else  process_options_data(__get_local__ (symbol, 'options_data', force))
-        return options_data
-    except:
-        scrape_data(symbol)
-        return get_options_data(symbol, process)
 
-def stock_price(symbol, force = False):
-    try:
-        last_price = __get_local__(symbol, 'last_price', force)[0]
-        return last_price
-    except:
-        scrape_data(symbol)
-        return stock_price(symbol)
+def get_options_data(symbol: str, process: bool = False, force: bool = False) -> pd.DataFrame:
+    """
+    Fetch options data for the given symbol.
 
-# gets data from yfinanance library
-# stores last_price, options_data
-def scrape_data(symbol, process = False):
-    print("scraping...")
-    
+    Args:
+        symbol (str): Stock ticker symbol.
+        process (bool): Whether to process the data.
+        force (bool): Whether to force a scrape.
+
+    Returns:
+        pd.DataFrame: Options data.
+    """
+    logger.info(f"Fetching options data for {symbol} (process={process}, force={force})...")
+    while True:
+        try:
+            options_data = (
+                _get_local (symbol, 'options_data', force)
+                if not process
+                else  process_options_data(_get_local (symbol, 'options_data', force))
+                )
+            logger.info(f"Options data for {symbol} successfully retrieved.")
+            return options_data
+        except (FileNotFoundError, KeyError):
+            logger.warning(f"Local options data for {symbol} not found. Proceeding to scrape.")
+            scrape_data(symbol)
+            force = False
+
+
+def stock_price(symbol: str, force: bool = False) -> float:
+    """
+    Fetch the latest stock price for the given symbol.
+
+    Args:
+        symbol (str): Stock ticker symbol.
+        force (bool): Whether to force a scrape.
+
+    Returns:
+        float: Latest stock price.
+    """
+    logger.info(f"Fetching stock price for {symbol} (force={force})...")
+    while True:
+        try:
+            last_price = _get_local(symbol, 'last_price', force)[0]
+            logger.info(f"Stock price for {symbol} successfully retrieved.")
+            return last_price
+        except:
+            logger.warning(f"Local options data for {symbol} not found. Proceeding to scrape.")
+            scrape_data(symbol)
+            force = False
+
+
+def scrape_data(symbol: str, process: bool = False) -> None:
+    """
+    Scrape data from Yahoo Finance for the given symbol.
+
+    Args:
+        symbol (str): Stock ticker symbol.
+        process (bool): Whether to process the options data.
+    """
+    logger.info(f"Scraping data for symbol: {symbol}...")    
     ticker = yf.Ticker(symbol)
-    
-    last_price = round(ticker.fast_info['last_price'], 2)
+    try:
+        last_price = round(ticker.fast_info['last_price'], 2)
+        expirations = ticker.options
+    except KeyError:
+        logger.info(f"Failed to retrieve data for symbol: {symbol}")
+        raise ValueError(f"Failed to retrieve data for symbol: {symbol}")
+    with ThreadPoolExecutor() as executor:
+        futures = [
+            executor.submit(_process_option_chain, ticker.option_chain(date), date)
+            for date in expirations
+        ]
+        logger.info(f"Submitted {len(futures)} expiration dates.")
+        data_frames = [f.result() for f in futures]
 
-    expirations = ticker.options
-    options_data = pd.DataFrame()
-    
-    for expiration_date in expirations:
-        options = ticker.option_chain(expiration_date)
-        
-        calls, puts = options.calls, options.puts
-        calls['type'], puts['type']  = 'Call', 'Put'
-        opts = pd.concat([calls, puts])
-        opts['expiration'] = expiration_date
-    
-        options_data = pd.concat([options_data, opts])
-        
+    options_data = pd.concat(data_frames, ignore_index=True)
+
     if process:
+        logger.info("Processing scraped options data.")
         options_data = process_options_data(options_data)
     
-    with pd.HDFStore("{}_needed_data.h5".format(symbol)) as store:
+    with pd.HDFStore(f"{symbol}_needed_data.h5") as store:
         store['options_data'] = options_data.reset_index(drop = True)
         store['last_price'] = pd.Series([last_price])
+    logger.info(f"Data for {symbol} scraped and saved successfully.")
+
+
+def _process_option_chain(option_chain: yf.ticker.OptionChain, expiration_date: str) -> pd.DataFrame:
+    """
+    Processes an option chain by combining call and put options data into a single DataFrame
+    and appending an expiration date.
+
+    Args:
+        option_chain (yf.ticker.OptionChain): The option chain for a given expiration date.
+        expiration_date (str): The expiration date of the options.
+
+    Returns:
+        pd.DataFrame: A combined DataFrame containing calls and puts with the expiration date added.
+    """
+    logger.debug(f"Processing options chain for expiration date: {expiration_date}...")
+    calls, puts = option_chain.calls, option_chain.puts
+    calls['type'], puts['type'] = 'Call', 'Put'
+    opts = pd.concat([calls, puts], ignore_index=True)
+    opts['expiration'] = expiration_date
+    return opts
+
 
 # results in dataframe containing columns strike, mid, type, TTE (days)
-def process_options_data(options_data):
-    options_data['mid'] = round((options_data['bid'] + options_data['ask'])/2,2)
-    options_data[['type', 'mid']] = options_data[['mid', 'type']]
-    options_data = options_data.rename(columns = {'type': 'mid', 'mid': 'type'})
+def process_options_data(options_data: pd.DataFrame):
+    """
+    Process raw options data into a cleaned DataFrame.
+
+    Args:
+        options_data (pd.DataFrame): Raw options data.
+
+    Returns:
+        pd.DataFrame: Processed options data.
+    """
+    logger.info("Processing options data...")
+    options_data['mid'] = round((options_data['bid'] + options_data['ask']) / 2, 2)
     today = pd.Timestamp.today().normalize()
     options_data['TTE (days)'] = (pd.to_datetime(options_data['expiration']).dt.normalize() - today).dt.days
-    mask = options_data['TTE (days)'] != 0
-    options_data = options_data[mask]
-    options_data = options_data.drop(columns=['bid', 'ask', 'lastPrice', 'impliedVolatility', 'contractSymbol', 'lastTradeDate', 'change', 'percentChange', 'volume', 'openInterest', 'inTheMoney', 'contractSize', 'currency', 'expiration'])
-    return options_data.reset_index(drop = True)
+    
+    options_data = options_data[options_data['TTE (days)'] > 0]
+    options_data = options_data[['strike', 'mid', 'type', 'TTE (days)']]
+    logger.info("Options data processing complete.")
+    return options_data.reset_index(drop=True)
