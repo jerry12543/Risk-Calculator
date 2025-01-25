@@ -4,6 +4,12 @@ import yfinance as yf
 import pandas as pd
 from concurrent.futures import ThreadPoolExecutor
 import logging
+from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
+import requests
+import pyarrow.parquet as pq
+import pyarrow as pa
+from pathlib import Path
+
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -11,15 +17,60 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+
+def save_data(symbol, options_df, last_price):
+    """Atomic write with transaction-like safety."""
+    Path("data").mkdir(exist_ok=True)  # Organized storage directory
+    path = f"data/{symbol}.parquet"
+    temp_path = f"data/.tmp_{symbol}.parquet"
+
+    metadata = {
+        "last_price": str(last_price),
+        "symbol": symbol,
+        "saved_at": pd.Timestamp.now().isoformat(),
+        "schema_version": "1.1"
+    }
+
+    try:
+        # Convert to Arrow table with metadata
+        table = pa.Table.from_pandas(options_df)
+        table = table.replace_schema_metadata(metadata)
+        
+        # Write to temporary file first
+        pq.write_table(table, temp_path, compression='zstd')
+        
+        # Atomic rename (POSIX-compliant systems only)
+        Path(temp_path).rename(path)
+        
+    except Exception as e:
+        logger.error(f"Save failed for {symbol}: {str(e)}")
+        # Clean up temporary file on failure
+        if Path(temp_path).exists():
+            Path(temp_path).unlink()
+        raise
+
+
+@retry(
+    stop=stop_after_attempt(3),
+    wait=wait_exponential(multiplier=1, min=2, max=10),
+    retry=retry_if_exception_type((requests.exceptions.RequestException, KeyError)),
+)
+def safe_fetch_option_chain(ticker, date):
+    return ticker.option_chain(date)
+
+
 def _retrieve_local_data (symbol: str, data_type: str, force: bool) -> pd.DataFrame:
-        """Retrieve local data stored in HDF5 file."""
+        """Retrieve local data stored in parquet file."""
         logger.debug(f"[_retrieve_local_data] Attempting to retrieve {data_type} for {symbol} (force={force})...")
         if force:
             logger.warning("[_retrieve_local_data] Force scrape triggered. Data will not be retrieved locally.")
             raise FileNotFoundError("forcing scrape")
         try:
-            with pd.HDFStore(f"{symbol}_needed_data.h5") as store:
-                return store[data_type]
+            if data_type == "last_price":
+                metadata = pq.read_metadata(f"data/{symbol}.parquet").metadata
+                return pd.dataFrame({"last_price" : [float(metadata[b"last_price"])]})
+            df = pd.read_parquet(f"data/{symbol}.parquet")
+            return df
         except (FileNotFoundError, KeyError):
             logger.error(f"[_retrieve_local_data] {data_type} not found in local storage for {symbol}. Raising exception.")
             raise FileNotFoundError(f"{data_type} not found in local storage for {symbol}")
@@ -42,8 +93,9 @@ def _fetch_with_fallback(symbol: str, data_type: str, force: bool, process_func=
     Raises:
         ValueError: If scraping fails.
     """
+    max_retries = 3
     logger.info(f"[_fetch_with_fallback] Fetching {data_type} for {symbol} (force={force})...")
-    while True:
+    for attempt in range(max_retries):
         try:
             # Attempt to retrieve local data
             data = _retrieve_local_data(symbol, data_type, force)
@@ -53,9 +105,13 @@ def _fetch_with_fallback(symbol: str, data_type: str, force: bool, process_func=
             return data
         except (FileNotFoundError, KeyError):
             logger.warning(f"[_fetch_with_fallback] {data_type} not found locally for {symbol}. Scraping data.")
-            scrape_stock_data(symbol)
+            try:
+                scrape_stock_data(symbol)
+            except Exception as e:
+                logger.error(f"Scrape failed (attempt {attempt+1}/{max_retries}): {str(e)}")
+                continue
             force = False  # Reset force after the initial scrape
-
+    raise RuntimeError(f"[_fetch_with_fallback] Max retries exceeded for {symbol}.")
 
 def fetch_options_data(symbol: str, process: bool = False, force: bool = False) -> pd.DataFrame:
     """
@@ -106,13 +162,20 @@ def scrape_stock_data(symbol: str, process: bool = False) -> None:
     except KeyError:
         logger.info(f"[scrape_stock_data] Failed to retrieve data for symbol: {symbol}. Check if the symbol is valid or if Yahoo Finance is accessible.", exc_info=True)
         raise ValueError(f"Failed to retrieve data for symbol: {symbol}")
-    with ThreadPoolExecutor() as executor:
+    with ThreadPoolExecutor(max_workers=10) as executor:
         futures = [
-            executor.submit( process_option_chain_data, ticker.option_chain(date), date)
+            executor.submit( process_option_chain_data, safe_fetch_option_chain(ticker, date), date)
             for date in expirations
         ]
         logger.info(f"[scrape_stock_data] Submitted {len(futures)} expiration dates.")
-        data_frames = [f.result() for f in futures]
+        
+        data_frames = []
+        for future in futures:
+            try:
+                data_frames.append(future.result())
+            except Exception as e:
+                logger.error(f"[scrape_stock_data] Failed to retrieve data for symbol: {symbol}.", exc_info=True)
+                continue
 
     options_data = pd.concat(data_frames, ignore_index=True)
 
@@ -120,9 +183,7 @@ def scrape_stock_data(symbol: str, process: bool = False) -> None:
         logger.info("[scrape_stock_data] Processing scraped options data.")
         options_data =  clean_options_data(options_data)
     
-    with pd.HDFStore(f"{symbol}_needed_data.h5") as store:
-        store['options_data'] = options_data.reset_index(drop = True)
-        store['last_price'] = pd.Series([last_price])
+    save_data(symbol, options_data, last_price)
     logger.info(f"[scrape_stock_data] Data for {symbol} scraped and saved successfully.")
 
 
@@ -143,6 +204,7 @@ def  process_option_chain_data(option_chain: yf.ticker.OptionChain, expiration_d
     calls['type'], puts['type'] = 'Call', 'Put'
     opts = pd.concat([calls, puts], ignore_index=True)
     opts['expiration'] = expiration_date
+    opts['type'] = opts['type'].astype('category')
     return opts
 
 
@@ -164,4 +226,6 @@ def  clean_options_data(options_data: pd.DataFrame):
     options_data = options_data[options_data['TTE (days)'] > 0]
     options_data = options_data[['strike', 'mid', 'type', 'TTE (days)']]
     logger.info("[clean_options_data] Options data processing complete.")
+    options_data['expiration'] = pd.to_datetime(options_data['expiration'])
+    options_data['type'] = options_data['type'].cat.remove_unused_categories()
     return options_data.reset_index(drop=True)
