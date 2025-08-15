@@ -1,8 +1,0 @@
-setup.py
-src/risk_calculator/__init__.py
-src/risk_calculator/stock_utils.py
-src/risk_calculator.egg-info/PKG-INFO
-src/risk_calculator.egg-info/SOURCES.txt
-src/risk_calculator.egg-info/dependency_links.txt
-src/risk_calculator.egg-info/requires.txt
-src/risk_calculator.egg-info/top_level.txt

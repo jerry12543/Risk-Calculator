@@ -20,15 +20,15 @@ logger = logging.getLogger(__name__)
 
 def save_data(symbol, options_df, last_price):
     """Atomic write with transaction-like safety."""
-    Path("data").mkdir(exist_ok=True)  # Organized storage directory
+    Path("data").mkdir(parents=True, exist_ok=True)  # Organized storage directory
     path = f"data/{symbol}.parquet"
     temp_path = f"data/.tmp_{symbol}.parquet"
 
     metadata = {
-        "last_price": str(last_price),
-        "symbol": symbol,
-        "saved_at": pd.Timestamp.now().isoformat(),
-        "schema_version": "1.1"
+        b"last_price": str(last_price).encode("utf-8"),
+        b"symbol": symbol.encode("utf-8"),
+        b"saved_at": pd.Timestamp.now().isoformat().encode("utf-8"),
+        b"schema_version": b"1.1",
     }
 
     try:
@@ -68,7 +68,8 @@ def _retrieve_local_data (symbol: str, data_type: str, force: bool) -> pd.DataFr
         try:
             if data_type == "last_price":
                 metadata = pq.read_metadata(f"data/{symbol}.parquet").metadata
-                return pd.DataFrame({"last_price" : [float(metadata[b"last_price"])]})
+                raw = metadata[b"last_price"]
+                return pd.DataFrame({"last_price" : [float(raw.decode("utf-8"))]})
             df = pd.read_parquet(f"data/{symbol}.parquet")
             return df
         except (FileNotFoundError, KeyError):
@@ -141,12 +142,9 @@ def fetch_stock_price(symbol: str, force: bool = False) -> float:
         float: Latest stock price.
     """
     logger.info(f"[fetch_stock_price] Fetching stock price for {symbol} (force={force})...")
-    data = _fetch_with_fallback(symbol, 'last_price', force)
-    try: 
-        return float(data["last_price"][0])
-    except Exception as e:
-        logger.error(f"Failed to fetch stock price for {symbol}: {str(e)}")
-        raise ValueError(f"Could not retrieve price for {symbol}") from e
+    price = _fetch_with_fallback(symbol, 'last_price', force)["last_price"].iloc[0]
+    logger.info(f"[fetch_stock_price] Retrieved stock price for {symbol}: {price}")
+    return price
 
 
 def scrape_stock_data(symbol: str, process: bool = False) -> None:
@@ -165,14 +163,14 @@ def scrape_stock_data(symbol: str, process: bool = False) -> None:
     except KeyError:
         logger.info(f"[scrape_stock_data] Failed to retrieve data for symbol: {symbol}. Check if the symbol is valid or if Yahoo Finance is accessible.", exc_info=True)
         raise ValueError(f"Failed to retrieve data for symbol: {symbol}")
-    if not expirations:
-        logger.error(f"No options found for {symbol}")
-        raise ValueError(f"No options data available for {symbol}")
+    
+    def _fetch_and_process(date):
+        chain = safe_fetch_option_chain(ticker, date)
+        return process_option_chain_data(chain, date)
+    
     with ThreadPoolExecutor(max_workers=10) as executor:
-        futures = [
-            executor.submit( process_option_chain_data, safe_fetch_option_chain(ticker, date), date)
-            for date in expirations
-        ]
+        futures = [executor.submit(_fetch_and_process, date) for date in expirations]
+        
         logger.info(f"[scrape_stock_data] Submitted {len(futures)} expiration dates.")
         
         data_frames = []
@@ -193,13 +191,13 @@ def scrape_stock_data(symbol: str, process: bool = False) -> None:
     logger.info(f"[scrape_stock_data] Data for {symbol} scraped and saved successfully.")
 
 
-def  process_option_chain_data(option_chain, expiration_date: str) -> pd.DataFrame:
+def  process_option_chain_data(option_chain: yf.ticker.Ticker.option_chain, expiration_date: str) -> pd.DataFrame:
     """
     Processes an option chain by combining call and put options data into a single DataFrame
     and appending an expiration date.
 
     Args:
-        option_chain: The option chain for a given expiration date.
+        option_chain (yf.ticker.Ticker.option_chain): The option chain for a given expiration date.
         expiration_date (str): The expiration date of the options.
 
     Returns:
@@ -230,7 +228,7 @@ def  clean_options_data(options_data: pd.DataFrame):
     options_data['TTE (days)'] = (pd.to_datetime(options_data['expiration']).dt.normalize() - today).dt.days
     
     options_data = options_data[options_data['TTE (days)'] > 0]
-    options_data = options_data[['strike', 'mid', 'type', 'TTE (days)']]
+    options_data = options_data[['strike', 'mid', 'type', 'TTE (days)', 'expiration']]
     logger.info("[clean_options_data] Options data processing complete.")
     options_data['expiration'] = pd.to_datetime(options_data['expiration'])
     options_data['type'] = options_data['type'].cat.remove_unused_categories()

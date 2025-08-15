@@ -224,7 +224,7 @@ def  clean_options_data(options_data: pd.DataFrame):
     options_data['TTE (days)'] = (pd.to_datetime(options_data['expiration']).dt.normalize() - today).dt.days
     
     options_data = options_data[options_data['TTE (days)'] > 0]
-    options_data = options_data[['strike', 'mid', 'type', 'TTE (days)']]
+    options_data = options_data[['strike', 'mid', 'type', 'TTE (days)', 'expiration']]
     logger.info("[clean_options_data] Options data processing complete.")
     options_data['expiration'] = pd.to_datetime(options_data['expiration'])
     options_data['type'] = options_data['type'].cat.remove_unused_categories()
