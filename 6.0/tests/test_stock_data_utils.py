@@ -211,3 +211,49 @@ class TestSymbolValidation:
         for sym in ["AA/BB", "A B", "A;B", "A\nB"]:
             with pytest.raises(ValueError):
                 stock_data_utils.validate_symbol(sym)
+
+
+class TestCacheStaleness:
+    """Test parquet cache expiration via saved_at metadata."""
+
+    def test_cache_expiration(self, sample_raw_options_df):
+        """_retrieve_local_data should raise FileNotFoundError if cache is expired."""
+        symbol = "TTT"
+        os.makedirs("data", exist_ok=True)
+        path = f"data/{symbol}.parquet"
+
+        import pyarrow.parquet as pq
+        import pyarrow as pa
+        from config import RiskConfig
+
+        # Save with an old timestamp (120 mins ago)
+        old_time = pd.Timestamp.now() - pd.Timedelta(minutes=120)
+        metadata = {
+            b"last_price": b"150.25",
+            b"symbol": symbol.encode("utf-8"),
+            b"saved_at": old_time.isoformat().encode("utf-8"),
+            b"schema_version": b"1.1",
+        }
+        table = pa.Table.from_pandas(sample_raw_options_df)
+        table = table.replace_schema_metadata(metadata)
+        pq.write_table(table, path, compression="zstd")
+
+        # Expected TTL is 60 mins
+        cfg = RiskConfig(cache_ttl_minutes=60)
+
+        with pytest.raises(FileNotFoundError, match="not found in local storage"):
+            stock_data_utils._retrieve_local_data(symbol, "options_data", force=False, cfg=cfg)
+
+        # Update metadata to be recent (10 mins ago)
+        recent_time = pd.Timestamp.now() - pd.Timedelta(minutes=10)
+        metadata[b"saved_at"] = recent_time.isoformat().encode("utf-8")
+        table = table.replace_schema_metadata(metadata)
+        pq.write_table(table, path, compression="zstd")
+
+        # Should not raise exception anymore
+        result = stock_data_utils._retrieve_local_data(symbol, "options_data", force=False, cfg=cfg)
+        assert len(result) == len(sample_raw_options_df)
+
+        # Cleanup
+        if os.path.exists(path):
+            os.remove(path)

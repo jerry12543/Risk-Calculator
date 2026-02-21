@@ -12,6 +12,8 @@ import pyarrow.parquet as pq
 import pyarrow as pa
 from pathlib import Path
 
+from config import RiskConfig, DEFAULT_CONFIG
+
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -78,7 +80,7 @@ def safe_fetch_option_chain(ticker, date):
     return ticker.option_chain(date)
 
 
-def _retrieve_local_data(symbol: str, data_type: str, force: bool) -> pd.DataFrame:
+def _retrieve_local_data(symbol: str, data_type: str, force: bool, cfg: RiskConfig | None = None) -> pd.DataFrame:
     """Retrieve local data stored in parquet file."""
     symbol = validate_symbol(symbol)
     logger.debug(f"[_retrieve_local_data] Attempting to retrieve {data_type} for {symbol} (force={force})...")
@@ -86,8 +88,19 @@ def _retrieve_local_data(symbol: str, data_type: str, force: bool) -> pd.DataFra
         logger.warning("[_retrieve_local_data] Force scrape triggered. Data will not be retrieved locally.")
         raise FileNotFoundError("forcing scrape")
     try:
+        if cfg is None:
+            cfg = DEFAULT_CONFIG
+            
+        metadata = pq.read_metadata(f"data/{symbol}.parquet").metadata
+        
+        saved_at_str = metadata.get(b"saved_at")
+        if saved_at_str:
+            saved_at = pd.Timestamp(saved_at_str.decode("utf-8"))
+            if pd.Timestamp.now() - saved_at > pd.Timedelta(minutes=cfg.cache_ttl_minutes):
+                logger.warning(f"[_retrieve_local_data] Cache expired for {symbol}. Age > {cfg.cache_ttl_minutes} mins.")
+                raise FileNotFoundError("cache expired")
+
         if data_type == "last_price":
-            metadata = pq.read_metadata(f"data/{symbol}.parquet").metadata
             raw = metadata[b"last_price"]
             return pd.DataFrame({"last_price": [float(raw.decode("utf-8"))]})
         df = pd.read_parquet(f"data/{symbol}.parquet")
@@ -97,7 +110,7 @@ def _retrieve_local_data(symbol: str, data_type: str, force: bool) -> pd.DataFra
         raise FileNotFoundError(f"{data_type} not found in local storage for {symbol}")
 
 
-def _fetch_with_fallback(symbol: str, data_type: str, force: bool, process_func=None) -> pd.DataFrame:
+def _fetch_with_fallback(symbol: str, data_type: str, force: bool, process_func=None, cfg: RiskConfig | None = None) -> pd.DataFrame:
     """
     Fetch data, falling back to scrape if local data is unavailable.
 
@@ -114,7 +127,7 @@ def _fetch_with_fallback(symbol: str, data_type: str, force: bool, process_func=
     logger.info(f"[_fetch_with_fallback] Fetching {data_type} for {symbol} (force={force})...")
     for attempt in range(max_retries):
         try:
-            data = _retrieve_local_data(symbol, data_type, force)
+            data = _retrieve_local_data(symbol, data_type, force, cfg=cfg)
             if process_func:
                 logger.debug(f"[_fetch_with_fallback] Processing {data_type} for {symbol} using {process_func.__name__}.")
                 data = process_func(data)
@@ -130,7 +143,7 @@ def _fetch_with_fallback(symbol: str, data_type: str, force: bool, process_func=
     raise RuntimeError(f"[_fetch_with_fallback] Max retries exceeded for {symbol}.")
 
 
-def fetch_options_data(symbol: str, process: bool = False, force: bool = False) -> pd.DataFrame:
+def fetch_options_data(symbol: str, process: bool = False, force: bool = False, cfg: RiskConfig | None = None) -> pd.DataFrame:
     """
     Fetch options data for the given symbol.
 
@@ -144,10 +157,10 @@ def fetch_options_data(symbol: str, process: bool = False, force: bool = False) 
     """
     symbol = validate_symbol(symbol)
     logger.info(f"[fetch_options_data] Starting fetch for {symbol} (process={process}, force={force}).")
-    return _fetch_with_fallback(symbol, 'options_data', force, clean_options_data if process else None)
+    return _fetch_with_fallback(symbol, 'options_data', force, clean_options_data if process else None, cfg=cfg)
 
 
-def fetch_stock_price(symbol: str, force: bool = False) -> float:
+def fetch_stock_price(symbol: str, force: bool = False, cfg: RiskConfig | None = None) -> float:
     """
     Fetch the latest stock price for the given symbol.
 
@@ -160,7 +173,7 @@ def fetch_stock_price(symbol: str, force: bool = False) -> float:
     """
     symbol = validate_symbol(symbol)
     logger.info(f"[fetch_stock_price] Fetching stock price for {symbol} (force={force})...")
-    price = _fetch_with_fallback(symbol, 'last_price', force)["last_price"].iloc[0]
+    price = _fetch_with_fallback(symbol, 'last_price', force, cfg=cfg)["last_price"].iloc[0]
     logger.info(f"[fetch_stock_price] Retrieved stock price for {symbol}: {price}")
     return price
 

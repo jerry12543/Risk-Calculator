@@ -784,3 +784,13 @@ Design principles:
 - **O(N) Binomial Tree Refactor:** Restructured `option_calculations.py` to use a dynamic O(N) backward induction loop instead of pre-allocating an entire O(N^2) stock and option tree memory space. Abstracted pricing into a single `_compute_tree` unified method computing both Option Price and Delta dynamically per step. 
 - **Fast KDE Copula PDF:** Removed the computational bottleneck of `scipy.stats.gaussian_kde` running over $100,000$ points in `pdf.py`. Replaced it with an effectively instantaneous approach using an `O(N)` discrete `np.histogram` explicitly mapped to the `pnl_grid` and then continuously smoothed with `scipy.ndimage.gaussian_filter1d`.
 - **Status:** Both performance enhancements achieved mathematically identical test results. The test suite perfectly passed 98 tests in `< 5s`.
+
+**Date:** 2026-02-21 (Phase 4 Update)
+**Environment:** `risk-calculator` conda env
+**Action:** Implemented the remaining P1 Infrastructure and Data Quality roadmap items.
+**Summary:**
+- **Cache TTL / Staleness Detection (P1/Data):** Prevented the calculator from silently defaulting to stale pricing data by implementing a `cache_ttl_minutes` limit initialized in `RiskConfig` which actively rejects cache extraction in `_retrieve_local_data` after `60` minutes, triggering a deliberate data scrape.
+- **Python Packaging (P1/Infra):** Initialized `pyproject.toml` establishing metadata for `risk_calculator` configured to package the raw application structure appropriately. 
+- **Dependency Pinning (P1/Infra):** Swapped the raw unpinned `requirements.txt` into specific, guaranteed minimum version targets. Appended `plotly` and `dash` explicitly as dependencies for upcoming frontend implementations.
+- **CI/CD Pipeline (P1/Infra):** Established `.github/workflows/ci.yml` setting up an automated pipeline testing `python 3.11`, static linting using `flake8`, and behavioral assertion using `pytest`.
+- **Status:** Test suite passed 99 tests explicitly verifying new cache aging logic and avoiding package import conflicts. P1 is now officially fully complete!

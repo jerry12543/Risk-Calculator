@@ -5,6 +5,9 @@ from dataclasses import dataclass
 @dataclass
 class RiskConfig:
     """Configuration parameters for risk-neutral PDF synthesis pipeline."""
+    # Data Pipeline
+    cache_ttl_minutes: int = 60
+    
     # Binomial Tree Model
     n_steps: int = 100
     binomial_method: str = "TRG"
