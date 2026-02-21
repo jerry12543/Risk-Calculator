@@ -110,3 +110,116 @@ def create_simulation_chart():
     )
     
     return fig
+
+def create_iv_surface_chart(symbol, delta_grid, tte_grid, vol_surface):
+    """
+    Creates a 3D Plotly Surface representing the Implied Volatility
+    matrix for a given symbol across TTE and Delta axes.
+    """
+    fig = go.Figure(layout=get_base_layout(f"{symbol} IMPLIED VOLATILITY SURFACE"))
+    
+    # Check if we have valid arrays
+    if len(delta_grid) == 0 or len(tte_grid) == 0 or len(vol_surface) == 0:
+        return go.Figure(layout=get_base_layout("AWAITING SURFACE DATA"))
+        
+    fig.add_trace(go.Surface(
+        z=vol_surface.T,
+        x=tte_grid,
+        y=delta_grid,
+        colorscale='Greys',
+        showscale=False,
+        contours={
+            "z": {"show": True, "start": np.min(vol_surface), "end": np.max(vol_surface), "size": 0.05, "color": "white"}
+        }
+    ))
+    
+    # 3D Scene setup - Black axes
+    fig.update_layout(
+        scene=dict(
+            xaxis=dict(title="TTE (Days)", backgroundcolor=BG_COLOR, gridcolor=GRID_COLOR, showbackground=True, zerolinecolor=GRID_COLOR),
+            yaxis=dict(title="Delta", backgroundcolor=BG_COLOR, gridcolor=GRID_COLOR, showbackground=True, zerolinecolor=GRID_COLOR),
+            zaxis=dict(title="Implied Volatility", backgroundcolor=BG_COLOR, gridcolor=GRID_COLOR, showbackground=True, zerolinecolor=GRID_COLOR, tickformat=".1%"),
+            camera=dict(eye=dict(x=-1.5, y=-1.5, z=1.0))
+        ),
+        margin={"l": 0, "r": 0, "t": 40, "b": 0}
+    )
+    
+    return fig
+
+def create_pdf_surface_chart(pnl_grid, tte_grid, pdf_surface):
+    """
+    Creates a 3D Plotly Surface representing the Probability Density
+    matrix for the whole portfolio across P&L and Time axes.
+    """
+    fig = go.Figure(layout=get_base_layout("PROBABILITY DENSITY SURFACE OVER TIME"))
+    
+    if len(pnl_grid) == 0 or len(tte_grid) == 0 or len(pdf_surface) == 0:
+        return go.Figure(layout=get_base_layout("AWAITING PDF SURFACE DATA"))
+        
+    fig.add_trace(go.Surface(
+        z=pdf_surface,
+        x=pnl_grid,
+        y=tte_grid,
+        colorscale='Greys',
+        showscale=False,
+        contours={
+            "z": {"show": True, "start": np.min(pdf_surface), "end": np.max(pdf_surface), "size": max(0.001, np.max(pdf_surface)/20), "color": "white"}
+        }
+    ))
+    
+    # 3D Scene setup - Black axes
+    fig.update_layout(
+        scene=dict(
+            xaxis=dict(title="Profit & Loss ($)", backgroundcolor=BG_COLOR, gridcolor=GRID_COLOR, showbackground=True, zerolinecolor=GRID_COLOR),
+            yaxis=dict(title="TTE (Days)", backgroundcolor=BG_COLOR, gridcolor=GRID_COLOR, showbackground=True, zerolinecolor=GRID_COLOR),
+            zaxis=dict(title="Probability Density", backgroundcolor=BG_COLOR, gridcolor=GRID_COLOR, showbackground=True, zerolinecolor=GRID_COLOR),
+            camera=dict(eye=dict(x=-1.5, y=-1.5, z=1.0))
+        ),
+        margin={"l": 0, "r": 0, "t": 40, "b": 0}
+    )
+    
+    return fig
+
+def create_correlation_heatmap(corr_matrix_data=None, symbols=None):
+    """
+    Creates a static NxN grayscale correlation matrix heatmap.
+    Designed to fit inside the narrow sidebar.
+    Expects a NumPy ndarray for corr_matrix_data and a list of symbols.
+    """
+    if corr_matrix_data is None or len(corr_matrix_data) == 0 or symbols is None or len(symbols) == 0:
+        fig = go.Figure(layout=get_base_layout("AWAITING CORRELATION"))
+        fig.update_layout(margin={"l": 20, "r": 20, "t": 30, "b": 20}, height=200)
+        return fig
+        
+    labels = symbols
+    z_values = corr_matrix_data
+    
+    # Text grid showing actual correlations, rounded to 2 decimals
+    text_grid = [[f"{val:.2f}" for val in row] for row in z_values]
+
+    fig = go.Figure(data=go.Heatmap(
+        z=z_values,
+        x=labels,
+        y=labels,
+        text=text_grid,
+        texttemplate="%{text}",
+        textfont={"color": TEXT_COLOR, "family": "JetBrains Mono", "size": 10},
+        colorscale='Greys',
+        zmin=-1.0,
+        zmax=1.0,
+        showscale=False,
+        xgap=1,
+        ygap=1
+    ))
+    
+    fig.update_layout(
+        title={"text": "ASSET CORRELATION MATRIX", "font": {"family": "JetBrains Mono, monospace", "size": 10, "color": MUTED_TEXT_COLOR}},
+        paper_bgcolor=BG_COLOR,
+        plot_bgcolor=BG_COLOR,
+        xaxis={"showgrid": False, "zeroline": False, "side": "bottom", "tickfont": {"color": MUTED_TEXT_COLOR, "size": 9}},
+        yaxis={"showgrid": False, "zeroline": False, "autorange": "reversed", "tickfont": {"color": MUTED_TEXT_COLOR, "size": 9}},
+        margin={"l": 30, "r": 10, "t": 30, "b": 20},
+        height=220, # Fixed height to sit nicely in sidebar
+    )
+    
+    return fig

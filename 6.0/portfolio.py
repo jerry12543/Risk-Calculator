@@ -190,27 +190,31 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
                 logger.warning(f"[analyze_portfolio] Failed PDF at TTE={tte:.0f}d for {symbol}: {e}")
                 raw_slices.append(None)
 
-        # Build common return grid spanning the widest range
-        ret_min = min(r[0].min() for r in raw_slices if r is not None)
-        ret_max = max(r[0].max() for r in raw_slices if r is not None)
-        common_returns = np.linspace(ret_min, ret_max, n_return_points)
-
-        # Second pass: resample all slices onto common grid
+        # Second pass: ensure all slices are exactly 500 points wide for the 2D parametric mesh
         pdf_slices = []
+        ret_slices = []
         for raw in raw_slices:
             if raw is None:
-                pdf_slices.append(np.zeros(n_return_points))
+                ret_slices.append(np.linspace(-0.5, 0.5, 500))
+                pdf_slices.append(np.zeros(500))
             else:
                 returns, pdf_returns = raw
-                f = interp1d(returns, pdf_returns, kind='linear', bounds_error=False, fill_value=0.0)
-                resampled = np.maximum(f(common_returns), 0)
-                integral = np.trapz(resampled, common_returns)
-                if integral > 0:
-                    resampled = resampled / integral
-                pdf_slices.append(resampled)
+                if len(returns) != 500:
+                    f = interp1d(returns, pdf_returns, kind='linear', bounds_error=False, fill_value=0.0)
+                    new_returns = np.linspace(returns[0], returns[-1], 500)
+                    resampled = np.maximum(f(new_returns), 0)
+                    integral = np.trapz(resampled, new_returns)
+                    if integral > 0:
+                        resampled = resampled / integral
+                    ret_slices.append(new_returns)
+                    pdf_slices.append(resampled)
+                else:
+                    ret_slices.append(returns)
+                    pdf_slices.append(pdf_returns)
 
         pdf_matrix = np.array(pdf_slices)
-        stock_surfaces[symbol] = (tte_values, common_returns, pdf_matrix)
+        ret_matrix = np.array(ret_slices)
+        stock_surfaces[symbol] = (tte_values, ret_matrix, pdf_matrix)
 
     # Portfolio surface: convolve at each TTE
     logger.info(f"[analyze_portfolio] Building portfolio PDF surface across {n_tte_steps} TTEs...")
@@ -220,8 +224,8 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
     for t_idx, tte in enumerate(tte_values):
         stock_pdfs_at_tte = {}
         for symbol in symbols:
-            _, ret_grid, pdf_mat = stock_surfaces[symbol]
-            stock_pdfs_at_tte[symbol] = (ret_grid, pdf_mat[t_idx])
+            _, ret_mat, pdf_mat = stock_surfaces[symbol]
+            stock_pdfs_at_tte[symbol] = (ret_mat[t_idx], pdf_mat[t_idx])
 
         try:
             if len(symbols) == 1:
@@ -244,31 +248,34 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
             logger.warning(f"[analyze_portfolio] Failed portfolio PDF at TTE={tte:.0f}d: {e}")
             raw_port_slices.append(None)
 
-    # Build common P&L grid spanning widest range
-    pnl_min = min(s[0].min() for s in raw_port_slices if s is not None)
-    pnl_max = max(s[0].max() for s in raw_port_slices if s is not None)
-    n_pnl_points = 500
-    port_grid = np.linspace(pnl_min, pnl_max, n_pnl_points)
-
-    # Second pass: resample onto common grid
-    port_slices = []
+    # Second pass: ensure exactly 500 points wide for the 2D parametric mesh
+    port_slices_pnl = []
+    port_slices_pdf = []
     for raw in raw_port_slices:
         if raw is None:
-            port_slices.append(np.zeros(n_pnl_points))
+            port_slices_pnl.append(np.linspace(-1000, 1000, 500))
+            port_slices_pdf.append(np.zeros(500))
         else:
             pnl, ppdf = raw
-            f = interp1d(pnl, ppdf, kind='linear', bounds_error=False, fill_value=0.0)
-            resampled = np.maximum(f(port_grid), 0)
-            integral = np.trapz(resampled, port_grid)
-            if integral > 0:
-                resampled = resampled / integral
-            port_slices.append(resampled)
+            if len(pnl) != 500:
+                f = interp1d(pnl, ppdf, kind='linear', bounds_error=False, fill_value=0.0)
+                new_pnl = np.linspace(pnl[0], pnl[-1], 500)
+                resampled = np.maximum(f(new_pnl), 0)
+                integral = np.trapz(resampled, new_pnl)
+                if integral > 0:
+                    resampled = resampled / integral
+                port_slices_pnl.append(new_pnl)
+                port_slices_pdf.append(resampled)
+            else:
+                port_slices_pnl.append(pnl)
+                port_slices_pdf.append(ppdf)
 
-    port_matrix = np.array(port_slices)
+    port_matrix_pnl = np.array(port_slices_pnl)
+    port_matrix_pdf = np.array(port_slices_pdf)
 
     return {
         "pdf_surface": stock_surfaces,
-        "portfolio_surface": (tte_values, port_grid, port_matrix),
+        "portfolio_surface": (tte_values, port_matrix_pnl, port_matrix_pdf),
     }
 
 

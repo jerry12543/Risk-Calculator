@@ -78,6 +78,13 @@ def render_sidebar():
                 inputStyle={'marginRight': '8px', 'accentColor': '#ffffff'}
             )
         ], style={'marginBottom': '25px'}),
+        
+        # Injected Correlation Matrix Space
+        dcc.Graph(
+            id='correlation-matrix-graph',
+            config={'displayModeBar': False},
+            style={'marginBottom': '25px', 'border': '1px solid #1a1a1a'}
+        ),
 
         html.Button("ANALYZE PORTFOLIO", id='analyze-btn', style={
             'backgroundColor': '#fff', 
