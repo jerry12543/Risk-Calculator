@@ -1,0 +1,351 @@
+"""Breeden-Litzenberger PDF extraction and portfolio convolution."""
+
+import numpy as np
+from scipy.interpolate import interp1d
+from scipy.signal import savgol_filter
+import logging
+
+import option_calculations
+
+logger = logging.getLogger(__name__)
+
+
+def iv_surface_to_call_prices(
+    vol_surface: np.ndarray,
+    tte_grid: np.ndarray,
+    delta_grid: np.ndarray,
+    S0: float,
+    r: float,
+    target_tte: float,
+    N: int = 100,
+    num_strikes: int = 500,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Convert IV surface to European call prices on a uniform strike grid.
+
+    Steps:
+    1. Interpolate the IV surface at target_tte to get IV(delta) curve.
+    2. For each delta, use DeltaToStrike() to map delta -> strike.
+    3. Interpolate (strike, IV) pairs onto a uniform strike grid.
+    4. Price each (strike, IV) pair as a European call using binomial TRG.
+
+    Args:
+        vol_surface: IV surface, shape (n_tte, n_delta).
+        tte_grid: TTE values in days, shape (n_tte,).
+        delta_grid: Delta values, shape (n_delta,).
+        S0: Current stock price.
+        r: Risk-free rate (annualized).
+        target_tte: Target time-to-expiration in days.
+        N: Binomial tree steps.
+        num_strikes: Number of strikes in the uniform grid.
+
+    Returns:
+        (strikes, call_prices) both shape (num_strikes,).
+    """
+    T = target_tte / 365.0
+
+    # Interpolate IV surface at target TTE (flat boundary, no extrapolation)
+    iv_at_target = np.zeros(len(delta_grid))
+    for i in range(len(delta_grid)):
+        col = vol_surface[:, i]
+        f = interp1d(tte_grid, col, kind='linear',
+                     bounds_error=False, fill_value=(col[0], col[-1]))
+        iv_at_target[i] = max(f(target_tte), 0.001)
+
+    # Use call deltas in a reasonable range for strike mapping
+    # Very high delta (~1) maps to near-zero strikes (deep ITM), distorting tails
+    # Very low delta (~0) maps to extreme OTM strikes
+    call_mask = (delta_grid > 0.05) & (delta_grid < 0.95)
+    call_deltas = delta_grid[call_mask]
+    call_ivs = iv_at_target[call_mask]
+
+    # Map each delta to a strike price
+    logger.info(f"[iv_surface_to_call_prices] Mapping {len(call_deltas)} deltas to strikes...")
+    strike_iv_pairs = []
+    for delta, iv in zip(call_deltas, call_ivs):
+        model = option_calculations.binomial_model(
+            S0=S0, K=S0, T=T, r=r, sigma=float(iv), N=N,
+            option_type='call', american=False
+        )
+        try:
+            strike = model.DeltaToStrike(float(delta), tolerance=1e-2)
+            strike_iv_pairs.append((strike, float(iv)))
+        except Exception:
+            continue
+
+    if len(strike_iv_pairs) < 4:
+        raise ValueError("Not enough valid delta-to-strike mappings to build call price curve.")
+
+    strikes_raw, ivs_raw = zip(*sorted(strike_iv_pairs))
+    strikes_raw = np.array(strikes_raw)
+    ivs_raw = np.array(ivs_raw)
+
+    # Remove duplicates
+    unique_mask = np.diff(strikes_raw, prepend=-np.inf) > 0
+    strikes_raw = strikes_raw[unique_mask]
+    ivs_raw = ivs_raw[unique_mask]
+
+    # Create uniform strike grid, symmetrized around S0 to avoid mean bias
+    k_min = strikes_raw.min()
+    k_max = strikes_raw.max()
+    half_range = min(S0 - k_min, k_max - S0)
+    k_min = S0 - half_range
+    k_max = S0 + half_range
+    strikes = np.linspace(k_min, k_max, num_strikes)
+
+    # Pad strike-IV data with flat extension points to stabilize cubic at boundaries
+    dk = strikes_raw[-1] - strikes_raw[0]
+    strikes_padded = np.concatenate([[strikes_raw[0] - 0.1 * dk], strikes_raw, [strikes_raw[-1] + 0.1 * dk]])
+    ivs_padded = np.concatenate([[ivs_raw[0]], ivs_raw, [ivs_raw[-1]]])
+
+    # Interpolate IV onto uniform grid (flat fill, no extrapolation)
+    f_iv = interp1d(strikes_padded, ivs_padded, kind='cubic',
+                    bounds_error=False, fill_value=(ivs_raw[0], ivs_raw[-1]))
+    ivs_uniform = np.maximum(f_iv(strikes), 0.001)
+
+    # Price European calls using binomial model
+    logger.info(f"[iv_surface_to_call_prices] Pricing {num_strikes} calls on uniform strike grid [{k_min:.1f}, {k_max:.1f}]...")
+    call_prices = np.zeros(num_strikes)
+    for i, (K, sigma) in enumerate(zip(strikes, ivs_uniform)):
+        model = option_calculations.binomial_model(
+            S0=S0, K=K, T=T, r=r, sigma=sigma, N=N,
+            option_type='call', american=False
+        )
+        call_prices[i] = model.TRG()
+
+    return strikes, call_prices
+
+
+def extract_pdf(
+    strikes: np.ndarray,
+    call_prices: np.ndarray,
+    r: float,
+    tte: float,
+    sg_window: int = 31,
+    sg_polyorder: int = 3,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Apply Breeden-Litzenberger formula to extract risk-neutral PDF.
+
+    f_Q(K, tau) = e^(r*tau) * d2C/dK2
+
+    Uses central finite differences for the second derivative,
+    then applies Savitzky-Golay smoothing to reduce noise.
+
+    Args:
+        strikes: Uniform strike grid, shape (n,).
+        call_prices: Call prices at each strike, shape (n,).
+        r: Risk-free rate (annualized).
+        tte: Time to expiration in days.
+        sg_window: Savitzky-Golay window size (must be odd).
+        sg_polyorder: Savitzky-Golay polynomial order.
+
+    Returns:
+        (strikes_interior, pdf_values) with boundary points trimmed.
+    """
+    tau = tte / 365.0
+    dK = strikes[1] - strikes[0]
+
+    # Lightly smooth call prices before differentiating — the second derivative
+    # is extremely sensitive to noise. Use a smaller window than for the PDF
+    # since call prices are already mostly smooth (monotone decreasing in K).
+    cp_window = min(15, len(call_prices))
+    if cp_window % 2 == 0:
+        cp_window -= 1
+    if cp_window >= 4:
+        call_prices = savgol_filter(call_prices, cp_window, 3)
+
+    # Central finite difference: d2C/dK2
+    d2C = (call_prices[2:] - 2 * call_prices[1:-1] + call_prices[:-2]) / (dK ** 2)
+
+    # Breeden-Litzenberger: multiply by e^(r*tau)
+    pdf_raw = np.exp(r * tau) * d2C
+
+    # Clamp negatives to zero (can arise from numerical noise)
+    pdf_raw = np.maximum(pdf_raw, 0)
+
+    # Smooth with Savitzky-Golay filter
+    window = min(sg_window, len(pdf_raw))
+    if window % 2 == 0:
+        window -= 1
+    if window >= sg_polyorder + 2:
+        pdf_raw = np.maximum(savgol_filter(pdf_raw, window, sg_polyorder), 0)
+
+    strikes_interior = strikes[1:-1]
+
+    # Trim 5% from each edge to remove boundary artifacts from interpolation
+    trim = max(1, len(pdf_raw) // 20)
+    pdf_raw = pdf_raw[trim:-trim]
+    strikes_interior = strikes_interior[trim:-trim]
+
+    # Normalize so PDF integrates to 1
+    integral = np.trapz(pdf_raw, strikes_interior)
+    if integral > 0:
+        pdf_raw = pdf_raw / integral
+
+    logger.info(f"[extract_pdf] PDF extracted: {len(strikes_interior)} points, integral before normalization: {integral:.4f}")
+    return strikes_interior, pdf_raw
+
+
+def price_pdf_to_return_pdf(
+    strikes: np.ndarray,
+    pdf: np.ndarray,
+    S0: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Convert price-space PDF to return-space PDF.
+
+    return = (K - S0) / S0 (percentage change)
+    Change of variables: f_return(ret) = f_price(S0 * (1 + ret)) * S0
+
+    Args:
+        strikes: Strike prices.
+        pdf: PDF values in price space.
+        S0: Current stock price.
+
+    Returns:
+        (returns, pdf_returns) in return (percentage change) space.
+    """
+    returns = (strikes - S0) / S0
+    pdf_returns = pdf * S0
+
+    # Re-normalize
+    integral = np.trapz(pdf_returns, returns)
+    if integral > 0:
+        pdf_returns = pdf_returns / integral
+
+    return returns, pdf_returns
+
+
+def portfolio_pdf(
+    stock_pdfs: dict[str, tuple[np.ndarray, np.ndarray]],
+    positions: dict[str, int],
+    prices: dict[str, float],
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Combine individual stock return PDFs into a portfolio P&L PDF via convolution.
+
+    NOTE: Assumes independence between stock returns. This underestimates
+    tail risk for correlated assets.
+
+    Steps:
+    1. For each stock, convert return PDF to dollar P&L PDF
+       (weighted by shares * current_price).
+    2. Convolve all P&L PDFs sequentially.
+    3. Normalize result.
+
+    Args:
+        stock_pdfs: {symbol: (returns, pdf_returns)} for each stock.
+        positions: {symbol: num_shares}.
+        prices: {symbol: current_price}.
+
+    Returns:
+        (pnl_grid, portfolio_pdf_values)
+    """
+    pnl_pdfs = []
+
+    for symbol in positions:
+        returns, pdf_ret = stock_pdfs[symbol]
+        n_shares = positions[symbol]
+        price = prices[symbol]
+        notional = n_shares * price
+
+        # Convert returns to dollar P&L
+        pnl = returns * notional
+        dpnl = pnl[1] - pnl[0] if len(pnl) > 1 else 1.0
+
+        # Scale PDF: f_pnl(x) = f_ret(x / notional) / notional
+        pdf_pnl = pdf_ret / notional
+
+        pnl_pdfs.append((pnl, pdf_pnl, dpnl))
+
+    # Sequential convolution
+    combined_pnl, combined_pdf = pnl_pdfs[0][0], pnl_pdfs[0][1]
+
+    for i in range(1, len(pnl_pdfs)):
+        pnl_b, pdf_b, dpnl_b = pnl_pdfs[i]
+
+        # Convolve
+        conv = np.convolve(combined_pdf, pdf_b, mode='full')
+
+        # Build new P&L grid
+        new_min = combined_pnl[0] + pnl_b[0]
+        dp = combined_pnl[1] - combined_pnl[0]
+        new_grid = new_min + np.arange(len(conv)) * dp
+
+        # Scale by grid spacing to maintain proper PDF
+        conv = conv * dp
+
+        combined_pnl = new_grid
+        combined_pdf = conv
+
+    # Normalize
+    integral = np.trapz(combined_pdf, combined_pnl)
+    if integral > 0:
+        combined_pdf = combined_pdf / integral
+
+    logger.info(f"[portfolio_pdf] Combined {len(positions)} stocks into portfolio PDF with {len(combined_pnl)} points.")
+    return combined_pnl, combined_pdf
+
+
+def pdf_statistics(grid: np.ndarray, pdf: np.ndarray) -> dict:
+    """
+    Compute summary statistics from a PDF.
+
+    Args:
+        grid: Support of the PDF (e.g., returns or P&L values).
+        pdf: PDF values at each grid point.
+
+    Returns:
+        Dict with mean, std, skew, kurtosis, percentiles, VaR, CVaR.
+    """
+    dx = grid[1] - grid[0] if len(grid) > 1 else 1.0
+
+    # Moments
+    mean = np.trapz(grid * pdf, grid)
+    var = np.trapz((grid - mean) ** 2 * pdf, grid)
+    std = np.sqrt(max(var, 0))
+
+    skew = np.trapz((grid - mean) ** 3 * pdf, grid) / (std ** 3) if std > 0 else 0.0
+    kurt = np.trapz((grid - mean) ** 4 * pdf, grid) / (std ** 4) if std > 0 else 0.0
+
+    # CDF for percentiles and VaR
+    cdf = np.cumsum(pdf) * dx
+    cdf = cdf / cdf[-1]  # ensure ends at 1
+
+    percentile_levels = [1, 5, 25, 50, 75, 95, 99]
+    percentiles = {}
+    for p in percentile_levels:
+        idx = np.searchsorted(cdf, p / 100.0)
+        idx = min(idx, len(grid) - 1)
+        percentiles[f"p{p}"] = grid[idx]
+
+    # VaR (loss at confidence level, sign convention: positive = loss)
+    var_95 = -percentiles["p5"]
+    var_99 = -percentiles["p1"]
+
+    # CVaR (expected shortfall): E[loss | loss > VaR]
+    mask_95 = grid <= percentiles["p5"]
+    mask_99 = grid <= percentiles["p1"]
+
+    if pdf[mask_95].sum() > 0:
+        cvar_95 = -np.trapz(grid[mask_95] * pdf[mask_95], grid[mask_95]) / np.trapz(pdf[mask_95], grid[mask_95])
+    else:
+        cvar_95 = var_95
+
+    if pdf[mask_99].sum() > 0:
+        cvar_99 = -np.trapz(grid[mask_99] * pdf[mask_99], grid[mask_99]) / np.trapz(pdf[mask_99], grid[mask_99])
+    else:
+        cvar_99 = var_99
+
+    return {
+        "mean": mean,
+        "std": std,
+        "skew": skew,
+        "kurtosis": kurt,
+        **percentiles,
+        "VaR_95": var_95,
+        "VaR_99": var_99,
+        "CVaR_95": cvar_95,
+        "CVaR_99": cvar_99,
+    }

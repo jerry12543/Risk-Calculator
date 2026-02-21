@@ -1,0 +1,245 @@
+"""Top-level orchestrator for portfolio risk-neutral PDF analysis."""
+
+import numpy as np
+import logging
+
+import stock_data_utils
+import iv_surface
+import pdf
+
+logger = logging.getLogger(__name__)
+
+
+def analyze_portfolio(
+    positions: dict[str, int],
+    r: float,
+    target_tte: float | None = None,
+    tte_range: tuple[float, float] | None = None,
+    n_tte_steps: int = 30,
+    force_fetch: bool = False,
+) -> dict:
+    """
+    End-to-end portfolio PDF analysis.
+
+    Can operate in two modes:
+    - Single TTE: set target_tte (default 30 days). Returns one PDF per stock + portfolio.
+    - TTE surface: set tte_range=(min_days, max_days). Returns a PDF surface across TTEs.
+
+    Args:
+        positions: {symbol: num_shares}, e.g. {"AAPL": 100, "AMZN": 50}.
+        r: Risk-free rate (annualized), e.g. 0.05 for 5%.
+        target_tte: Single TTE in days (used if tte_range is None).
+        tte_range: (min_days, max_days) for surface mode, e.g. (7, 365).
+        n_tte_steps: Number of TTE steps in surface mode.
+        force_fetch: If True, re-scrape from Yahoo Finance.
+
+    Returns:
+        Dict with keys:
+            prices: {symbol: float}
+            iv_surfaces: {symbol: (delta_grid, tte_grid, vol_surface)}
+
+        Single-TTE mode also includes:
+            individual_pdfs: {symbol: (returns, pdf_returns)}
+            portfolio_pdf: (pnl_grid, pdf_values)
+            statistics: {symbol: stats_dict, "portfolio": stats_dict}
+
+        Surface mode also includes:
+            pdf_surface: {symbol: (tte_values, returns_grid, pdf_matrix)}
+            portfolio_surface: (tte_values, pnl_grid, pdf_matrix)
+    """
+    surface_mode = tte_range is not None
+    if not surface_mode and target_tte is None:
+        target_tte = 30.0
+
+    symbols = list(positions.keys())
+    prices = {}
+    iv_surfaces = {}
+
+    # Step 1: Fetch data and build IV surfaces (once per stock)
+    for symbol in symbols:
+        logger.info(f"[analyze_portfolio] Fetching data for {symbol}...")
+        S0 = stock_data_utils.fetch_stock_price(symbol, force=force_fetch)
+        options_data = stock_data_utils.fetch_options_data(symbol, process=True, force=force_fetch)
+        prices[symbol] = S0
+
+        logger.info(f"[analyze_portfolio] Building IV surface for {symbol}...")
+        delta_grid, tte_grid, vol_surface = iv_surface.build_iv_surface(
+            options_data, S0=S0, r=r
+        )
+        iv_surfaces[symbol] = (delta_grid, tte_grid, vol_surface)
+
+    result = {
+        "prices": prices,
+        "iv_surfaces": iv_surfaces,
+    }
+
+    if surface_mode:
+        result.update(_build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps))
+    else:
+        result.update(_build_single(positions, prices, iv_surfaces, r, target_tte))
+
+    return result
+
+
+def _build_single(positions, prices, iv_surfaces, r, target_tte):
+    """Extract PDFs at a single TTE."""
+    symbols = list(positions.keys())
+    stock_pdfs = {}
+    stats = {}
+
+    for symbol in symbols:
+        S0 = prices[symbol]
+        delta_grid, tte_grid, vol_surface = iv_surfaces[symbol]
+
+        effective_tte = max(tte_grid.min(), min(target_tte, tte_grid.max()))
+        if effective_tte != target_tte:
+            logger.warning(f"[analyze_portfolio] target_tte={target_tte} clamped to {effective_tte} for {symbol}.")
+
+        strikes, call_prices = pdf.iv_surface_to_call_prices(
+            vol_surface, tte_grid, delta_grid, S0=S0, r=r, target_tte=effective_tte
+        )
+        strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r, tte=effective_tte)
+        returns, pdf_returns = pdf.price_pdf_to_return_pdf(strikes_pdf, pdf_values, S0=S0)
+
+        stock_pdfs[symbol] = (returns, pdf_returns)
+        stats[symbol] = pdf.pdf_statistics(returns, pdf_returns)
+        logger.info(f"[analyze_portfolio] {symbol} done. Mean: {stats[symbol]['mean']*100:.2f}%, Std: {stats[symbol]['std']*100:.2f}%")
+
+    # Portfolio PDF
+    if len(symbols) == 1:
+        sym = symbols[0]
+        returns, pdf_ret = stock_pdfs[sym]
+        pnl_grid = returns * positions[sym] * prices[sym]
+        notional = positions[sym] * prices[sym]
+        portfolio_pdf_vals = pdf_ret / notional
+        integral = np.trapz(portfolio_pdf_vals, pnl_grid)
+        if integral > 0:
+            portfolio_pdf_vals = portfolio_pdf_vals / integral
+        port_pnl, port_pdf = pnl_grid, portfolio_pdf_vals
+    else:
+        port_pnl, port_pdf = pdf.portfolio_pdf(stock_pdfs, positions, prices)
+
+    stats["portfolio"] = pdf.pdf_statistics(port_pnl, port_pdf)
+    logger.info(f"[analyze_portfolio] Portfolio: Mean P&L=${stats['portfolio']['mean']:.2f}, Std=${stats['portfolio']['std']:.2f}")
+
+    return {
+        "individual_pdfs": stock_pdfs,
+        "portfolio_pdf": (port_pnl, port_pdf),
+        "statistics": stats,
+    }
+
+
+MIN_TTE_DAYS = 5.0  # BSM delta is ill-conditioned below this
+
+
+def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps):
+    """Extract PDFs across a range of TTEs to build a surface."""
+    symbols = list(positions.keys())
+    tte_start = max(tte_range[0], MIN_TTE_DAYS)
+    tte_values = np.linspace(tte_start, tte_range[1], n_tte_steps)
+
+    # For each stock, build a surface: pdf_matrix[tte_idx, return_idx]
+    stock_surfaces = {}
+    n_return_points = 500
+
+    for symbol in symbols:
+        S0 = prices[symbol]
+        delta_grid, tte_grid, vol_surface = iv_surfaces[symbol]
+
+        logger.info(f"[analyze_portfolio] Building PDF surface for {symbol} across {n_tte_steps} TTEs...")
+
+        # First pass: extract raw PDFs at each TTE to find global return range
+        raw_slices = []
+        for tte in tte_values:
+            effective_tte = max(tte_grid.min(), min(tte, tte_grid.max()))
+            try:
+                strikes, call_prices = pdf.iv_surface_to_call_prices(
+                    vol_surface, tte_grid, delta_grid, S0=S0, r=r, target_tte=effective_tte
+                )
+                strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r, tte=effective_tte)
+                returns, pdf_returns = pdf.price_pdf_to_return_pdf(strikes_pdf, pdf_values, S0=S0)
+                raw_slices.append((returns, pdf_returns))
+            except Exception as e:
+                logger.warning(f"[analyze_portfolio] Failed PDF at TTE={tte:.0f}d for {symbol}: {e}")
+                raw_slices.append(None)
+
+        # Build common return grid spanning the widest range
+        ret_min = min(r[0].min() for r in raw_slices if r is not None)
+        ret_max = max(r[0].max() for r in raw_slices if r is not None)
+        common_returns = np.linspace(ret_min, ret_max, n_return_points)
+
+        # Second pass: resample all slices onto common grid
+        pdf_slices = []
+        for raw in raw_slices:
+            if raw is None:
+                pdf_slices.append(np.zeros(n_return_points))
+            else:
+                returns, pdf_returns = raw
+                f = interp1d(returns, pdf_returns, kind='linear', bounds_error=False, fill_value=0.0)
+                resampled = np.maximum(f(common_returns), 0)
+                integral = np.trapz(resampled, common_returns)
+                if integral > 0:
+                    resampled = resampled / integral
+                pdf_slices.append(resampled)
+
+        pdf_matrix = np.array(pdf_slices)
+        stock_surfaces[symbol] = (tte_values, common_returns, pdf_matrix)
+
+    # Portfolio surface: convolve at each TTE
+    logger.info(f"[analyze_portfolio] Building portfolio PDF surface across {n_tte_steps} TTEs...")
+
+    # First pass: compute raw portfolio PDFs at each TTE
+    raw_port_slices = []
+    for t_idx, tte in enumerate(tte_values):
+        stock_pdfs_at_tte = {}
+        for symbol in symbols:
+            _, ret_grid, pdf_mat = stock_surfaces[symbol]
+            stock_pdfs_at_tte[symbol] = (ret_grid, pdf_mat[t_idx])
+
+        try:
+            if len(symbols) == 1:
+                sym = symbols[0]
+                ret, pdf_ret = stock_pdfs_at_tte[sym]
+                pnl = ret * positions[sym] * prices[sym]
+                notional = positions[sym] * prices[sym]
+                ppdf = pdf_ret / notional
+                integral = np.trapz(ppdf, pnl)
+                if integral > 0:
+                    ppdf = ppdf / integral
+            else:
+                pnl, ppdf = pdf.portfolio_pdf(stock_pdfs_at_tte, positions, prices)
+            raw_port_slices.append((pnl, ppdf))
+        except Exception as e:
+            logger.warning(f"[analyze_portfolio] Failed portfolio PDF at TTE={tte:.0f}d: {e}")
+            raw_port_slices.append(None)
+
+    # Build common P&L grid spanning widest range
+    pnl_min = min(s[0].min() for s in raw_port_slices if s is not None)
+    pnl_max = max(s[0].max() for s in raw_port_slices if s is not None)
+    n_pnl_points = 500
+    port_grid = np.linspace(pnl_min, pnl_max, n_pnl_points)
+
+    # Second pass: resample onto common grid
+    port_slices = []
+    for raw in raw_port_slices:
+        if raw is None:
+            port_slices.append(np.zeros(n_pnl_points))
+        else:
+            pnl, ppdf = raw
+            f = interp1d(pnl, ppdf, kind='linear', bounds_error=False, fill_value=0.0)
+            resampled = np.maximum(f(port_grid), 0)
+            integral = np.trapz(resampled, port_grid)
+            if integral > 0:
+                resampled = resampled / integral
+            port_slices.append(resampled)
+
+    port_matrix = np.array(port_slices)
+
+    return {
+        "pdf_surface": stock_surfaces,
+        "portfolio_surface": (tte_values, port_grid, port_matrix),
+    }
+
+
+# Need interp1d in _build_surface
+from scipy.interpolate import interp1d

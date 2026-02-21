@@ -1,0 +1,9 @@
+numpy
+scipy
+pandas
+yfinance
+pyarrow
+joblib
+tenacity
+requests
+matplotlib
