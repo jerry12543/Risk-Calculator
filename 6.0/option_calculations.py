@@ -6,6 +6,8 @@ from scipy.stats import norm
 from joblib import Parallel, delayed
 from typing import Literal
 
+from config import RiskConfig, DEFAULT_CONFIG
+
 
 def bs_price(S0: float, K: float, T: float, r: float, sigma: float,
              q: float = 0.0, option_type: str = 'call') -> float:
@@ -60,9 +62,12 @@ class binomial_model:
         return self.__dict__
 
     @staticmethod
-    def fromSeries(row, S0: float, r: float, N: int = 100, q: float = 0.0):
+    def fromSeries(row, S0: float, r: float, N: int | None = None, q: float = 0.0, cfg: RiskConfig | None = None):
         """Return a new binomial_model instance from a DataFrame row."""
-        return binomial_model(S0, row['strike'], row['TTE (days)'] / 365.0, r, 1.0, N, q, row['type'], True)
+        if cfg is None:
+            cfg = DEFAULT_CONFIG
+        n_steps = N if N is not None else cfg.n_steps
+        return binomial_model(S0, row['strike'], row['TTE (days)'] / 365.0, r, 1.0, n_steps, q, row['type'], True)
 
     def __set_vars__(self, method: Literal['CRR', 'JR', 'EQP', 'TRG']):
         """Set variables for the specified binomial method."""
@@ -97,69 +102,76 @@ class binomial_model:
 
     def CRR(self):
         """Option value using Cox-Ross-Rubinstein method."""
-        self.__set_vars__('CRR')
-        return self.option_value(self.default_stock_tree())
+        return round(self._compute_tree('CRR')[0], 2)
 
     def JR(self):
         """Option value using Jarrow-Rudd method."""
-        self.__set_vars__('JR')
-        return self.option_value(self.default_stock_tree())
+        return round(self._compute_tree('JR')[0], 2)
 
     def EQP(self):
         """Option value using Equal Probability method."""
-        self.__set_vars__('EQP')
-        return self.option_value(self.log_stock_tree())
+        return round(self._compute_tree('EQP')[0], 2)
 
     def TRG(self):
         """Option value using Trigeorgis method."""
-        self.__set_vars__('TRG')
-        return self.option_value(self.log_stock_tree())
+        return round(self._compute_tree('TRG')[0], 2)
 
-    def default_stock_tree(self):
-        """Stock price tree (1D) for CRR and JR methods."""
-        S = np.zeros((self.N + 1) * (self.N + 2) // 2)
-        begin = 0
-        for i in range(0, self.N + 1):
-            S[begin: begin + i + 1] = self.S0 * self.u ** np.arange(0, i + 1, 1) * self.d ** np.arange(i, -1, -1)
-            begin += i + 1
-        return S
+    def _compute_tree(self, method: Literal['CRR', 'JR', 'EQP', 'TRG']):
+        """Unified O(N) space backward induction for binomial tree."""
+        self.__set_vars__(method)
+        
+        if self.T == 0:
+            if self.option_type.lower() == 'call':
+                val = max(self.S0 - self.K, 0.0)
+                delta = 1.0 if self.S0 > self.K else 0.0
+            else:
+                val = max(self.K - self.S0, 0.0)
+                delta = -1.0 if self.S0 < self.K else 0.0
+            return val, delta
 
-    def log_stock_tree(self):
-        """Stock price tree (1D) for EQP and Trigeorgis methods."""
-        S = np.zeros((self.N + 1) * (self.N + 2) // 2)
-        begin = 0
-        for i in range(0, self.N + 1):
-            S[begin: begin + i + 1] = self.S0 * np.exp(i * self.dxd) * np.exp(self.dxu - self.dxd) ** np.arange(0, i + 1)
-            begin += i + 1
-        return S
-
-    def option_tree(self, S):
-        """Option price tree for American and European options."""
         disc = np.exp(-self.r * self.dt)
-        opt_vals = np.zeros((self.N + 1) * (self.N + 2) // 2)
-        if self.option_type.lower() == 'call':
-            opt_vals = np.maximum(opt_vals, S - self.K)
+        is_call = (self.option_type.lower() == 'call')
+        
+        i = np.arange(self.N + 1)
+        if method in ['EQP', 'TRG']:
+            S_T = self.S0 * np.exp(self.N * self.dxd) * (np.exp(self.dxu - self.dxd) ** i)
         else:
-            opt_vals = np.maximum(opt_vals, self.K - S)
-
-        prevbegin = len(opt_vals) - self.N - 1
-        if self.american:
-            EV = np.zeros(self.N + 1)
-            for i in range(self.N, 0, -1):
-                EV[:i] = (opt_vals[prevbegin + 1: prevbegin + i + 1] * self.pu) + (opt_vals[prevbegin: prevbegin + i] * self.pd)
-                begin = prevbegin - i
-                opt_vals[begin: begin + i] = np.maximum(disc * EV[:i], opt_vals[begin: begin + i])
-                prevbegin = begin
+            S_T = self.S0 * (self.u ** i) * (self.d ** (self.N - i))
+            
+        if is_call:
+            V = np.maximum(S_T - self.K, 0.0)
         else:
-            C = opt_vals[prevbegin:]
-            for i in np.arange(self.N, 0, -1):
-                C = disc * (self.pu * C[1:i + 1] + self.pd * C[0:i])
-            return C
-        return opt_vals
-
-    def option_value(self, S):
-        """Return the value of the option based on the stock tree."""
-        return round(self.option_tree(S)[0], 2)
+            V = np.maximum(self.K - S_T, 0.0)
+            
+        if self.N == 1:
+            delta = (V[1] - V[0]) / (S_T[1] - S_T[0])
+        else:
+            delta = 0.0
+            
+        for j in range(self.N - 1, -1, -1):
+            V = disc * (self.pu * V[1:j+2] + self.pd * V[0:j+1])
+            
+            if self.american:
+                if method in ['EQP', 'TRG']:
+                    S_j = self.S0 * np.exp(j * self.dxd) * (np.exp(self.dxu - self.dxd) ** np.arange(j + 1))
+                else:
+                    S_j = self.S0 * (self.u ** np.arange(j + 1)) * (self.d ** (j - np.arange(j + 1)))
+                
+                if is_call:
+                    V = np.maximum(V, S_j - self.K)
+                else:
+                    V = np.maximum(V, self.K - S_j)
+                    
+            if j == 1:
+                if method in ['EQP', 'TRG']:
+                    S_u = self.S0 * np.exp(self.dxd) * np.exp(self.dxu - self.dxd)
+                    S_d = self.S0 * np.exp(self.dxd)
+                else:
+                    S_u = self.S0 * self.u
+                    S_d = self.S0 * self.d
+                delta = (V[1] - V[0]) / (S_u - S_d)
+                
+        return V[0], delta
 
     def calc_delta(self, method: Literal['CRR', 'JR', 'EQP', 'TRG'] = 'TRG'):
         """Return the delta of the option."""
@@ -168,7 +180,6 @@ class binomial_model:
                 return 1.0 if self.S0 > self.K else 0.0
             return -1.0 if self.S0 < self.K else 0.0
 
-        self.__set_vars__(method)
         if not self.american:
             # BSM closed-form delta (no tree needed)
             d1 = (np.log(self.S0 / self.K) + (self.r - self.q + 0.5 * self.sigma ** 2) * self.T) / (self.sigma * np.sqrt(self.T))
@@ -178,12 +189,9 @@ class binomial_model:
                 return np.exp(-self.q * self.T) * (norm.cdf(d1) - 1)
             raise ValueError('option type must be call or put!')
 
-        if method == 'TRG' or method == 'EQP':
-            S = self.log_stock_tree()
-        else:
-            S = self.default_stock_tree()
-        opt_vals = self.option_tree(S)
-        return (opt_vals[2] - opt_vals[1]) / (S[2] - S[1])
+        # For American options, compute delta using the tree O(N) backward induction
+        _, delta = self._compute_tree(method)
+        return delta
 
     def DeltaToStrike(self, delta: float, tolerance: float = 1e-2):
         """Find the strike price corresponding to a target delta via binary search.
@@ -246,17 +254,17 @@ class findIV:
         Uses Newton-Raphson with Brenner-Subrahmanyam initial guess,
         falling back to bisection on BS closed-form if NR doesn't converge.
 
-        Returns -1.0 if the solver cannot find a valid IV.
+        Returns np.nan if the solver cannot find a valid IV.
         """
         if option_val <= 0:
-            return -1.0
+            return np.nan
 
         m = self.model
         S0, K, T, r = m.S0, m.K, m.T, m.r
         opt_type = m.option_type.lower()
 
         if T <= 0 or S0 <= 0 or K <= 0:
-            return -1.0
+            return np.nan
 
         # Brenner-Subrahmanyam initial guess
         sigma = (option_val / S0) * np.sqrt(2 * np.pi / T)
@@ -290,7 +298,7 @@ class findIV:
             )
 
         if best_sigma < 0:
-            return -1.0
+            return np.nan
         return round(best_sigma, self.decimals)
 
     def _bisection_fallback(self, S0, K, T, r, q, opt_type, option_val,
@@ -318,12 +326,23 @@ class findIV:
 class FromRow:
     """Compute IV and delta for a single option row."""
 
-    def __init__(self, N, S0, r, minIV, maxIV, IVPrecision, q=0.0):
-        self.N = N
+    def __init__(self, S0: float, r: float, q: float = 0.0, 
+                 N: int | None = None, minIV: float | None = None, 
+                 maxIV: float | None = None, IVPrecision: int | None = None,
+                 cfg: RiskConfig | None = None):
+        if cfg is None:
+            cfg = DEFAULT_CONFIG
+            
+        self.N = N if N is not None else cfg.n_steps
         self.S0 = S0
         self.r = r
         self.q = q
-        self.IVInstance = findIV(minIV, maxIV, IVPrecision)
+        
+        min_iv = minIV if minIV is not None else cfg.min_iv
+        max_iv = maxIV if maxIV is not None else cfg.max_iv
+        iv_prec = IVPrecision if IVPrecision is not None else cfg.iv_precision
+        
+        self.IVInstance = findIV(min_iv, max_iv, iv_prec)
 
     def find(self, row):
         model = binomial_model.fromSeries(row, self.S0, self.r, self.N, self.q)
@@ -339,9 +358,12 @@ class FromRow:
         return pd.Series(result, index=['IV', 'Delta'])
 
 
-def fillDFIVDelta(options_data, N, S0, r, minIV, maxIV, IVPrecision, q=0.0):
+def fillDFIVDelta(options_data, S0: float, r: float, q: float = 0.0,
+                  N: int | None = None, minIV: float | None = None, 
+                  maxIV: float | None = None, IVPrecision: int | None = None,
+                  cfg: RiskConfig | None = None):
     """Compute IV and Delta for all rows in options_data using parallel processing."""
-    a = FromRow(N=N, S0=S0, r=r, minIV=minIV, maxIV=maxIV, IVPrecision=IVPrecision, q=q)
+    a = FromRow(S0=S0, r=r, q=q, N=N, minIV=minIV, maxIV=maxIV, IVPrecision=IVPrecision, cfg=cfg)
     results = Parallel(n_jobs=-1)(delayed(a.process_row)(row) for _, row in options_data.iterrows())
     options_data[['IV', 'Delta']] = pd.DataFrame(results, index=options_data.index)
     return options_data

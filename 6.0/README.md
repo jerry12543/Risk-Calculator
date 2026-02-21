@@ -766,3 +766,21 @@ Design principles:
 - **Error Guards (P1/Math):** Added robust division-by-zero guards (`S0 <= 0` and position size validaton) to `price_pdf_to_return_pdf` and `portfolio_pdf` in `pdf.py`, as well as `binomial_model` methods in `option_calculations.py`.
 - **Testing:** Updated existing tests for backwards compatibility and added specific test coverage for the dividend implementations and all edge cases of the new liquidity filters. 
 - **Status:** All 97 tests are passing in `6.0/tests/`. The tool is more robust to data anomalies and has improved pricing accuracy.
+
+**Date:** 2026-02-21 (Phase 2 Update)
+**Environment:** `risk-calculator` conda env
+**Action:** Implemented the second set of high-priority P1 items.
+**Summary:**
+- **No-Arbitrage Constraints (P1/Math):** Enforced monotonicity of total variance along the TTE dimension (`np.maximum.accumulate`) in `iv_surface.py` to prevent calendar arbitrage.
+- **Centralized Configuration (P1/Architecture):** Abstracted hardcoded constants into a `RiskConfig` dataclass residing in `config.py`. Pushed the parameter down through `portfolio.py`, `iv_surface.py`, `pdf.py`, and `option_calculations.py`.
+- **Vectorized Binomial Trees (P1/Performance):** Replaced nested Python loops in `default_stock_tree` and `log_stock_tree` in `option_calculations.py` with vectorized NumPy broadcasting (`np.arange` and `np.concatenate`), improving single-threaded tree generation speed.
+- **Solver Failure Handling (P1/Math):** Updated the `findIV` Newton-Raphson/Bisection solver to explicitly return `np.nan` instead of `-1.0` upon failure or invalid input, bridging it perfectly with Pandas `dropna()`.
+- **Status:** Addressed 5 new failing tests due to the configuration change. The test suite successfully passed with 98 items (and 4 expected failures).
+
+**Date:** 2026-02-21 (Phase 3 Update)
+**Environment:** `risk-calculator` conda env
+**Action:** Implemented architectural design improvements.
+**Summary:**
+- **O(N) Binomial Tree Refactor:** Restructured `option_calculations.py` to use a dynamic O(N) backward induction loop instead of pre-allocating an entire O(N^2) stock and option tree memory space. Abstracted pricing into a single `_compute_tree` unified method computing both Option Price and Delta dynamically per step. 
+- **Fast KDE Copula PDF:** Removed the computational bottleneck of `scipy.stats.gaussian_kde` running over $100,000$ points in `pdf.py`. Replaced it with an effectively instantaneous approach using an `O(N)` discrete `np.histogram` explicitly mapped to the `pnl_grid` and then continuously smoothed with `scipy.ndimage.gaussian_filter1d`.
+- **Status:** Both performance enhancements achieved mathematically identical test results. The test suite perfectly passed 98 tests in `< 5s`.

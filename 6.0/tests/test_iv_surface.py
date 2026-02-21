@@ -3,10 +3,12 @@
 import sys
 import os
 import numpy as np
+import pandas as pd
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import iv_surface
+from config import RiskConfig
 
 
 class TestRemoveOutliers:
@@ -56,3 +58,54 @@ class TestRemoveOutliers:
         y = np.ones(5) * 3.0
         x_clean, y_clean = iv_surface.remove_outliers(x, y)
         assert len(x_clean) == 5
+
+class TestNoArbitrageConstraints:
+    """Test calendar arbitrage constraints on the IV surface."""
+
+    def test_calendar_arbitrage_prevented(self):
+        """Total variance should be monotonically non-decreasing with TTE."""
+        # Create a mock dataframe that would result in calendar arbitrage
+        # Shorter TTE (30 days) has much higher IV than longer TTE (60 days)
+        # Var(30) = (0.50^2) * 30/365 = 0.0205
+        # Var(60) = (0.20^2) * 60/365 = 0.0065
+        # This implies negative forward variance!
+        
+        today = pd.Timestamp.today().normalize()
+        exp_30 = today + pd.Timedelta(days=30)
+        exp_60 = today + pd.Timedelta(days=60)
+        
+        points = []
+        for strike in [90, 95, 100, 105, 110]:
+            # Generate options with known IVs by pricing them using BS
+            from tests.conftest import bs_call_price
+            
+            # High IV for ST
+            price_30 = bs_call_price(100.0, strike, 30.0/365.0, 0.05, 0.50)
+            points.append((strike, price_30, "Call", 30, exp_30))
+            
+            # Low IV for LT
+            price_60 = bs_call_price(100.0, strike, 60.0/365.0, 0.05, 0.20)
+            points.append((strike, price_60, "Call", 60, exp_60))
+            
+        df = pd.DataFrame(points, columns=["strike", "mid", "type", "TTE (days)", "expiration"])
+        df['type'] = df['type'].astype('category')
+        
+        # Build surface 
+        cfg = RiskConfig(n_steps=100, n_delta_grid=10, n_tte_grid=10)
+        delta_grid, tte_grid, vol_surface = iv_surface.build_iv_surface(
+            df, S0=100.0, r=0.05, cfg=cfg
+        )
+        
+        # Check calendar arbitrage constraint
+        tte_years = tte_grid / 365.0
+        total_variance = (vol_surface ** 2) * tte_years[:, np.newaxis]
+        
+        # Along the TTE axis (axis=0), differences should be >= 0 (monotonically non-decreasing)
+        diffs = np.diff(total_variance, axis=0)
+        
+        # Allow a tiny numerical tolerance for floating point math
+        assert np.all(diffs >= -1e-10), f"Negative forward variance detected: min diff = {diffs.min()}"
+        
+        # We also know it should have actively constrained the 60-day to equal the 30-day
+        # meaning at least some diffs should be basically exactly zero now.
+        assert np.any(np.abs(diffs) < 1e-10), "Expected the constraint to actively clip some variances to zero-growth."

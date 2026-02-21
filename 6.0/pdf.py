@@ -7,6 +7,7 @@ from scipy.stats import norm
 import logging
 
 import option_calculations
+from config import RiskConfig, DEFAULT_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -18,8 +19,7 @@ def iv_surface_to_call_prices(
     S0: float,
     r: float,
     target_tte: float,
-    N: int = 100,
-    num_strikes: int = 500,
+    cfg: RiskConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Convert IV surface to European call prices on a uniform strike grid.
@@ -37,12 +37,14 @@ def iv_surface_to_call_prices(
         S0: Current stock price.
         r: Risk-free rate (annualized).
         target_tte: Target time-to-expiration in days.
-        N: Binomial tree steps.
-        num_strikes: Number of strikes in the uniform grid.
+        cfg: Configuration parameters.
 
     Returns:
         (strikes, call_prices) both shape (num_strikes,).
     """
+    if cfg is None:
+        cfg = DEFAULT_CONFIG
+
     T = target_tte / 365.0
 
     # Interpolate IV surface at target TTE (flat boundary, no extrapolation)
@@ -65,7 +67,7 @@ def iv_surface_to_call_prices(
     strike_iv_pairs = []
     for delta, iv in zip(call_deltas, call_ivs):
         model = option_calculations.binomial_model(
-            S0=S0, K=S0, T=T, r=r, sigma=float(iv), N=N,
+            S0=S0, K=S0, T=T, r=r, sigma=float(iv), N=cfg.n_steps,
             option_type='call', american=False
         )
         try:
@@ -92,7 +94,7 @@ def iv_surface_to_call_prices(
     half_range = min(S0 - k_min, k_max - S0)
     k_min = S0 - half_range
     k_max = S0 + half_range
-    strikes = np.linspace(k_min, k_max, num_strikes)
+    strikes = np.linspace(k_min, k_max, cfg.n_strike_grid)
 
     # Pad strike-IV data with flat extension points to stabilize cubic at boundaries
     dk = strikes_raw[-1] - strikes_raw[0]
@@ -105,7 +107,7 @@ def iv_surface_to_call_prices(
     ivs_uniform = np.maximum(f_iv(strikes), 0.001)
 
     # Price European calls using vectorized Black-Scholes (replaces binomial loop)
-    logger.info(f"[iv_surface_to_call_prices] Pricing {num_strikes} calls on uniform strike grid [{k_min:.1f}, {k_max:.1f}]...")
+    logger.info(f"[iv_surface_to_call_prices] Pricing {cfg.n_strike_grid} calls on uniform strike grid [{k_min:.1f}, {k_max:.1f}]...")
     d1 = (np.log(S0 / strikes) + (r + 0.5 * ivs_uniform**2) * T) / (ivs_uniform * np.sqrt(T))
     d2 = d1 - ivs_uniform * np.sqrt(T)
     call_prices = S0 * norm.cdf(d1) - strikes * np.exp(-r * T) * norm.cdf(d2)
@@ -118,8 +120,7 @@ def extract_pdf(
     call_prices: np.ndarray,
     r: float,
     tte: float,
-    sg_window: int = 31,
-    sg_polyorder: int = 3,
+    cfg: RiskConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Apply Breeden-Litzenberger formula to extract risk-neutral PDF.
@@ -134,12 +135,14 @@ def extract_pdf(
         call_prices: Call prices at each strike, shape (n,).
         r: Risk-free rate (annualized).
         tte: Time to expiration in days.
-        sg_window: Savitzky-Golay window size (must be odd).
-        sg_polyorder: Savitzky-Golay polynomial order.
+        cfg: Configuration parameters.
 
     Returns:
         (strikes_interior, pdf_values) with boundary points trimmed.
     """
+    if cfg is None:
+        cfg = DEFAULT_CONFIG
+
     tau = tte / 365.0
     dK = strikes[1] - strikes[0]
 
@@ -162,11 +165,11 @@ def extract_pdf(
     pdf_raw = np.maximum(pdf_raw, 0)
 
     # Smooth with Savitzky-Golay filter
-    window = min(sg_window, len(pdf_raw))
+    window = min(cfg.sg_window_pdf, len(pdf_raw))
     if window % 2 == 0:
         window -= 1
-    if window >= sg_polyorder + 2:
-        pdf_raw = np.maximum(savgol_filter(pdf_raw, window, sg_polyorder), 0)
+    if window >= cfg.sg_polyorder_pdf + 2:
+        pdf_raw = np.maximum(savgol_filter(pdf_raw, window, cfg.sg_polyorder_pdf), 0)
 
     strikes_interior = strikes[1:-1]
 
@@ -222,9 +225,7 @@ def portfolio_pdf(
     positions: dict[str, int],
     prices: dict[str, float],
     correlation_matrix: np.ndarray | None = None,
-    n_samples: int = 100_000,
-    seed: int = 42,
-    n_points: int = 500,
+    cfg: RiskConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
     Combine individual stock return PDFs into a portfolio P&L PDF.
@@ -239,17 +240,18 @@ def portfolio_pdf(
         prices: {symbol: current_price}.
         correlation_matrix: Correlation matrix of shape (n_stocks, n_stocks).
             If None, uses independence-assuming convolution.
-        n_samples: Number of Monte Carlo samples for copula method.
-        seed: Random seed for reproducibility.
-        n_points: Number of grid points for copula output PDF.
+        cfg: Configuration parameters.
 
     Returns:
         (pnl_grid, portfolio_pdf_values)
     """
+    if cfg is None:
+        cfg = DEFAULT_CONFIG
+
     if correlation_matrix is not None and len(positions) > 1:
         return _portfolio_pdf_copula(
             stock_pdfs, positions, prices, correlation_matrix,
-            n_samples=n_samples, seed=seed, n_points=n_points,
+            cfg=cfg,
         )
 
     return _portfolio_pdf_convolve(stock_pdfs, positions, prices)
@@ -318,9 +320,7 @@ def _portfolio_pdf_copula(
     positions: dict[str, int],
     prices: dict[str, float],
     correlation_matrix: np.ndarray,
-    n_samples: int = 100_000,
-    seed: int = 42,
-    n_points: int = 500,
+    cfg: RiskConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Combine PDFs using a Gaussian copula to model correlation.
 
@@ -330,60 +330,97 @@ def _portfolio_pdf_copula(
     3. Generate correlated normal samples, transform to uniform via Phi.
     4. Map through inverse marginal CDFs to get correlated returns.
     5. Compute portfolio P&L and estimate PDF via KDE.
+
+    Args:
+        stock_pdfs: {symbol: (returns, pdf_returns)} for each stock.
+        positions: {symbol: num_shares}.
+        prices: {symbol: current_price}.
+        correlation_matrix: Correlation matrix
+        cfg: Configuration parameters
+
+    Returns:
+        (pnl_grid, pdf)
     """
-    from scipy.stats import gaussian_kde
+    if cfg is None:
+        cfg = DEFAULT_CONFIG
 
     symbols = list(positions.keys())
     n_stocks = len(symbols)
 
-    # Build marginal inverse CDFs
-    inv_cdfs = []
+    logger.info(f"[_portfolio_pdf_copula] Generating {cfg.n_copula_samples} correlated return samples for {n_stocks} stocks.")
+    
+    # 1. Marginal CDFs and inverse CDFs
+    inverse_cdfs = {}
     for sym in symbols:
         returns, pdf_ret = stock_pdfs[sym]
+        # Ensure dx is positive for cumsum
         dx = returns[1] - returns[0] if len(returns) > 1 else 1.0
-        cdf = np.cumsum(pdf_ret) * dx
-        # Ensure CDF is strictly monotone for interpolation
-        cdf = np.clip(cdf, 0, None)
-        if cdf[-1] > 0:
-            cdf = cdf / cdf[-1]
+        cdf_k = np.cumsum(pdf_ret) * dx
+        # Normalize CDF to end at 1 (handle potential numerical errors)
+        if cdf_k[-1] > 0:
+            cdf_k = cdf_k / cdf_k[-1]
         # Clamp to (epsilon, 1-epsilon) to avoid inf in inverse
-        cdf = np.clip(cdf, 1e-10, 1 - 1e-10)
+        cdf_k = np.clip(cdf_k, 1e-10, 1 - 1e-10)
         # Remove duplicate CDF values for monotonicity
-        unique_mask = np.diff(cdf, prepend=-1) > 0
-        inv_cdf = interp1d(
-            cdf[unique_mask], returns[unique_mask],
+        unique_mask = np.diff(cdf_k, prepend=-1) > 0
+        inverse_cdfs[sym] = interp1d(
+            cdf_k[unique_mask], returns[unique_mask],
             kind='linear', bounds_error=False,
-            fill_value=(returns[unique_mask][0], returns[unique_mask][-1]),
+            fill_value=(returns[unique_mask][0], returns[unique_mask][-1])
         )
-        inv_cdfs.append(inv_cdf)
 
-    # Cholesky decomposition of correlation matrix
-    L = np.linalg.cholesky(correlation_matrix)
+    # 2. Correlated normal samples via Cholesky
+    rng = np.random.default_rng(cfg.copula_seed)
+    z = rng.standard_normal((n_stocks, cfg.n_copula_samples))
+    try:
+        L = np.linalg.cholesky(correlation_matrix)
+    except np.linalg.LinAlgError:
+        logger.warning("Correlation matrix not positive definite. Using nearest PD matrix or falling back.")
+        # Super simple nearest-PD hack for robustness
+        eigvals, eigvecs = np.linalg.eigh(correlation_matrix)
+        eigvals = np.maximum(eigvals, 1e-8)
+        correlation_matrix = eigvecs @ np.diag(eigvals) @ eigvecs.T
+        # Re-normalize to have 1s on diagonal
+        d = np.diag(correlation_matrix)
+        correlation_matrix = correlation_matrix / np.sqrt(np.outer(d, d))
+        L = np.linalg.cholesky(correlation_matrix)
 
-    # Generate correlated samples
-    rng = np.random.default_rng(seed)
-    Z = rng.standard_normal((n_samples, n_stocks))
-    Z_corr = Z @ L.T
+    # Generate correlated normal samples
+    Z_corr = L @ z
 
-    # Transform to uniform via standard normal CDF
+    # 3. Transform to uniform via standard normal CDF
     U = norm.cdf(Z_corr)
 
-    # Map through inverse marginal CDFs to get correlated returns
-    correlated_returns = np.zeros((n_samples, n_stocks))
+    # 4. Map through inverse marginal CDFs to get correlated returns
+    correlated_returns = np.zeros((n_stocks, cfg.n_copula_samples))
     for i, sym in enumerate(symbols):
-        correlated_returns[:, i] = inv_cdfs[i](U[:, i])
+        correlated_returns[i, :] = inverse_cdfs[sym](U[i, :])
 
-    # Compute portfolio P&L for each sample
+    # 5. Compute portfolio P&L for each sample
     notionals = np.array([positions[sym] * prices[sym] for sym in symbols])
-    pnl_samples = correlated_returns @ notionals
+    # pnl_samples = correlated_returns @ notionals # This was for (n_samples, n_stocks) * (n_stocks,)
+    # Now it's (n_stocks, n_samples) * (n_stocks,) -> sum over stocks for each sample
+    sample_pnls = correlated_returns * notionals[:, np.newaxis]
+    pnl_samples = np.sum(sample_pnls, axis=0)
 
-    # Estimate PDF via KDE
-    kde = gaussian_kde(pnl_samples, bw_method='silverman')
-    pnl_min, pnl_max = pnl_samples.min(), pnl_samples.max()
+    # 6. Build PDF from samples using histogram and fast gaussian filter
+    min_pnl, max_pnl = np.min(pnl_samples), np.max(pnl_samples)
     # Extend range slightly to avoid edge effects
-    margin = (pnl_max - pnl_min) * 0.05
-    pnl_grid = np.linspace(pnl_min - margin, pnl_max + margin, n_points)
-    pdf_vals = kde(pnl_grid)
+    margin = (max_pnl - min_pnl) * 0.05
+    
+    # Create a grid of points spanning the range
+    pnl_grid = np.linspace(min_pnl - margin, max_pnl + margin, cfg.n_copula_grid)
+    
+    # Construct bin edges such that pnl_grid points act exactly as the bin centers
+    dp = pnl_grid[1] - pnl_grid[0]
+    bin_edges = np.concatenate([pnl_grid - dp / 2, [pnl_grid[-1] + dp / 2]])
+    
+    # Compute the empirical density via a fast histogram (O(N))
+    hist, _ = np.histogram(pnl_samples, bins=bin_edges, density=True)
+    
+    # Smooth the histogram to approximate the KDE continuous output
+    from scipy.ndimage import gaussian_filter1d
+    pdf_vals = gaussian_filter1d(hist, sigma=2.0)
 
     # Normalize
     integral = np.trapz(pdf_vals, pnl_grid)
@@ -391,8 +428,8 @@ def _portfolio_pdf_copula(
         pdf_vals = pdf_vals / integral
 
     logger.info(
-        f"[portfolio_pdf] Combined {n_stocks} stocks via Gaussian copula "
-        f"({n_samples} samples) into portfolio PDF with {n_points} points."
+        f"[_portfolio_pdf_copula] Combined {n_stocks} stocks via Gaussian copula "
+        f"({cfg.n_copula_samples} samples) into portfolio PDF with {cfg.n_copula_grid} points."
     )
     return pnl_grid, pdf_vals
 

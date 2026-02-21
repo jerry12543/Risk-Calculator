@@ -9,6 +9,7 @@ from scipy.stats import norm
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pdf
 from tests.conftest import bs_call_price
+from config import RiskConfig
 
 
 class TestExtractPDF:
@@ -158,9 +159,10 @@ class TestCopulaPDF:
         prices = {"A": 150.0, "B": 200.0}
         corr = np.array([[1.0, 0.6], [0.6, 1.0]])
 
+        cfg = RiskConfig(n_copula_samples=50_000, copula_seed=42)
         pnl, ppdf = pdf.portfolio_pdf(
             stock_pdfs, positions, prices,
-            correlation_matrix=corr, n_samples=50_000, seed=42,
+            correlation_matrix=corr, cfg=cfg,
         )
         integral = np.trapz(ppdf, pnl)
         assert abs(integral - 1.0) < 0.05, f"Copula PDF integral = {integral}"
@@ -180,9 +182,10 @@ class TestCopulaPDF:
 
         # Copula with identity matrix (should match convolution)
         corr = np.eye(2)
+        cfg = RiskConfig(n_copula_samples=200_000, copula_seed=42)
         pnl_cop, ppdf_cop = pdf.portfolio_pdf(
             stock_pdfs, positions, prices,
-            correlation_matrix=corr, n_samples=200_000, seed=42,
+            correlation_matrix=corr, cfg=cfg,
         )
         stats_cop = pdf.pdf_statistics(pnl_cop, ppdf_cop)
 
@@ -206,9 +209,10 @@ class TestCopulaPDF:
 
         # High positive correlation
         corr = np.array([[1.0, 0.9], [0.9, 1.0]])
+        cfg = RiskConfig(n_copula_samples=200_000, copula_seed=42)
         pnl_cor, ppdf_cor = pdf.portfolio_pdf(
             stock_pdfs, positions, prices,
-            correlation_matrix=corr, n_samples=200_000, seed=42,
+            correlation_matrix=corr, cfg=cfg,
         )
         stats_cor = pdf.pdf_statistics(pnl_cor, ppdf_cor)
 
@@ -227,13 +231,14 @@ class TestCopulaPDF:
         prices = {"A": 150.0, "B": 200.0}
         corr = np.array([[1.0, 0.5], [0.5, 1.0]])
 
+        cfg = RiskConfig(n_copula_samples=10_000, copula_seed=123)
         pnl_1, ppdf_1 = pdf.portfolio_pdf(
             stock_pdfs, positions, prices,
-            correlation_matrix=corr, n_samples=10_000, seed=123,
+            correlation_matrix=corr, cfg=cfg,
         )
         pnl_2, ppdf_2 = pdf.portfolio_pdf(
             stock_pdfs, positions, prices,
-            correlation_matrix=corr, n_samples=10_000, seed=123,
+            correlation_matrix=corr, cfg=cfg,
         )
         np.testing.assert_array_almost_equal(pnl_1, pnl_2)
         np.testing.assert_array_almost_equal(ppdf_1, ppdf_2)

@@ -211,9 +211,9 @@ class TestIVSolver:
         )
         solver = option_calculations.findIV(0.0, 5.0, 4, model)
         result = solver.findClosest(p["S0"] + 50)  # Price > S0
-        # Should either return -1 or a very high IV
+        # Should either return np.nan or a very high IV
         # (the solver may find a high vol that approximates it)
-        assert result == -1 or result >= 4.0
+        assert np.isnan(result) or result >= 4.0
 
     def test_iv_solver_zero_price(self, standard_params):
         """Solver should return -1 for zero option price."""
@@ -224,7 +224,7 @@ class TestIVSolver:
         )
         solver = option_calculations.findIV(0.0, 5.0, 4, model)
         result = solver.findClosest(0.0)
-        assert result == -1.0, f"Expected -1 for zero price, got {result}"
+        assert np.isnan(result), f"Expected np.nan for zero price, got {result}"
 
     @pytest.mark.parametrize("true_iv", [0.15, 0.25, 0.40])
     def test_iv_recovery_put(self, standard_params, true_iv):

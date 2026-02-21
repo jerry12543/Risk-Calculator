@@ -3,9 +3,12 @@
 import numpy as np
 import logging
 
+import logging
+
 import stock_data_utils
 import iv_surface
 import pdf
+from config import RiskConfig, DEFAULT_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +22,7 @@ def analyze_portfolio(
     force_fetch: bool = False,
     use_copula: bool = True,
     correlation_period: str = "1y",
+    cfg: RiskConfig | None = None,
 ) -> dict:
     """
     End-to-end portfolio PDF analysis.
@@ -54,6 +58,9 @@ def analyze_portfolio(
             pdf_surface: {symbol: (tte_values, returns_grid, pdf_matrix)}
             portfolio_surface: (tte_values, pnl_grid, pdf_matrix)
     """
+    if cfg is None:
+        cfg = DEFAULT_CONFIG
+
     surface_mode = tte_range is not None
     if not surface_mode and target_tte is None:
         target_tte = 30.0
@@ -71,7 +78,7 @@ def analyze_portfolio(
 
         logger.info(f"[analyze_portfolio] Building IV surface for {symbol}...")
         delta_grid, tte_grid, vol_surface = iv_surface.build_iv_surface(
-            options_data, S0=S0, r=r
+            options_data, S0=S0, r=r, cfg=cfg
         )
         iv_surfaces[symbol] = (delta_grid, tte_grid, vol_surface)
 
@@ -90,14 +97,14 @@ def analyze_portfolio(
     }
 
     if surface_mode:
-        result.update(_build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, correlation_matrix))
+        result.update(_build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, correlation_matrix, cfg))
     else:
-        result.update(_build_single(positions, prices, iv_surfaces, r, target_tte, correlation_matrix))
+        result.update(_build_single(positions, prices, iv_surfaces, r, target_tte, correlation_matrix, cfg))
 
     return result
 
 
-def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_matrix=None):
+def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_matrix=None, cfg=None):
     """Extract PDFs at a single TTE."""
     symbols = list(positions.keys())
     stock_pdfs = {}
@@ -112,9 +119,9 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_mat
             logger.warning(f"[analyze_portfolio] target_tte={target_tte} clamped to {effective_tte} for {symbol}.")
 
         strikes, call_prices = pdf.iv_surface_to_call_prices(
-            vol_surface, tte_grid, delta_grid, S0=S0, r=r, target_tte=effective_tte
+            vol_surface, tte_grid, delta_grid, S0=S0, r=r, target_tte=effective_tte, cfg=cfg
         )
-        strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r, tte=effective_tte)
+        strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r, tte=effective_tte, cfg=cfg)
         returns, pdf_returns = pdf.price_pdf_to_return_pdf(strikes_pdf, pdf_values, S0=S0)
 
         stock_pdfs[symbol] = (returns, pdf_returns)
@@ -136,6 +143,7 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_mat
         port_pnl, port_pdf = pdf.portfolio_pdf(
             stock_pdfs, positions, prices,
             correlation_matrix=correlation_matrix,
+            cfg=cfg,
         )
 
     stats["portfolio"] = pdf.pdf_statistics(port_pnl, port_pdf)
@@ -151,7 +159,7 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_mat
 MIN_TTE_DAYS = 5.0  # BSM delta is ill-conditioned below this
 
 
-def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, correlation_matrix=None):
+def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, correlation_matrix=None, cfg=None):
     """Extract PDFs across a range of TTEs to build a surface."""
     symbols = list(positions.keys())
     tte_start = max(tte_range[0], MIN_TTE_DAYS)
@@ -173,9 +181,9 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
             effective_tte = max(tte_grid.min(), min(tte, tte_grid.max()))
             try:
                 strikes, call_prices = pdf.iv_surface_to_call_prices(
-                    vol_surface, tte_grid, delta_grid, S0=S0, r=r, target_tte=effective_tte
+                    vol_surface, tte_grid, delta_grid, S0=S0, r=r, target_tte=effective_tte, cfg=cfg
                 )
-                strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r, tte=effective_tte)
+                strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r, tte=effective_tte, cfg=cfg)
                 returns, pdf_returns = pdf.price_pdf_to_return_pdf(strikes_pdf, pdf_values, S0=S0)
                 raw_slices.append((returns, pdf_returns))
             except Exception as e:
@@ -229,6 +237,7 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
                 pnl, ppdf = pdf.portfolio_pdf(
                     stock_pdfs_at_tte, positions, prices,
                     correlation_matrix=correlation_matrix,
+                    cfg=cfg,
                 )
             raw_port_slices.append((pnl, ppdf))
         except Exception as e:
