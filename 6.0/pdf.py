@@ -1,6 +1,8 @@
 """Breeden-Litzenberger PDF extraction and portfolio convolution."""
 
 import numpy as np
+trapz = getattr(np, 'trapezoid', getattr(np, 'trapz', None))
+
 from scipy.interpolate import interp1d
 from scipy.signal import savgol_filter
 from scipy.stats import norm
@@ -179,7 +181,7 @@ def extract_pdf(
     strikes_interior = strikes_interior[trim:-trim]
 
     # Normalize so PDF integrates to 1
-    integral = np.trapz(pdf_raw, strikes_interior)
+    integral = trapz(pdf_raw, strikes_interior)
     if integral > 0:
         pdf_raw = pdf_raw / integral
 
@@ -213,7 +215,7 @@ def price_pdf_to_return_pdf(
     pdf_returns = pdf * S0
 
     # Re-normalize
-    integral = np.trapz(pdf_returns, returns)
+    integral = trapz(pdf_returns, returns)
     if integral > 0:
         pdf_returns = pdf_returns / integral
 
@@ -307,7 +309,7 @@ def _portfolio_pdf_convolve(
         combined_pdf = conv
 
     # Normalize
-    integral = np.trapz(combined_pdf, combined_pnl)
+    integral = trapz(combined_pdf, combined_pnl)
     if integral > 0:
         combined_pdf = combined_pdf / integral
 
@@ -423,7 +425,7 @@ def _portfolio_pdf_copula(
     pdf_vals = gaussian_filter1d(hist, sigma=2.0)
 
     # Normalize
-    integral = np.trapz(pdf_vals, pnl_grid)
+    integral = trapz(pdf_vals, pnl_grid)
     if integral > 0:
         pdf_vals = pdf_vals / integral
 
@@ -448,12 +450,12 @@ def pdf_statistics(grid: np.ndarray, pdf: np.ndarray) -> dict:
     dx = grid[1] - grid[0] if len(grid) > 1 else 1.0
 
     # Moments
-    mean = np.trapz(grid * pdf, grid)
-    var = np.trapz((grid - mean) ** 2 * pdf, grid)
+    mean = trapz(grid * pdf, grid)
+    var = trapz((grid - mean) ** 2 * pdf, grid)
     std = np.sqrt(max(var, 0))
 
-    skew = np.trapz((grid - mean) ** 3 * pdf, grid) / (std ** 3) if std > 0 else 0.0
-    kurt = np.trapz((grid - mean) ** 4 * pdf, grid) / (std ** 4) if std > 0 else 0.0
+    skew = trapz((grid - mean) ** 3 * pdf, grid) / (std ** 3) if std > 0 else 0.0
+    kurt = trapz((grid - mean) ** 4 * pdf, grid) / (std ** 4) if std > 0 else 0.0
 
     # CDF for percentiles and VaR
     cdf = np.cumsum(pdf) * dx
@@ -475,12 +477,12 @@ def pdf_statistics(grid: np.ndarray, pdf: np.ndarray) -> dict:
     mask_99 = grid <= percentiles["p1"]
 
     if pdf[mask_95].sum() > 0:
-        cvar_95 = -np.trapz(grid[mask_95] * pdf[mask_95], grid[mask_95]) / np.trapz(pdf[mask_95], grid[mask_95])
+        cvar_95 = -trapz(grid[mask_95] * pdf[mask_95], grid[mask_95]) / trapz(pdf[mask_95], grid[mask_95])
     else:
         cvar_95 = var_95
 
     if pdf[mask_99].sum() > 0:
-        cvar_99 = -np.trapz(grid[mask_99] * pdf[mask_99], grid[mask_99]) / np.trapz(pdf[mask_99], grid[mask_99])
+        cvar_99 = -trapz(grid[mask_99] * pdf[mask_99], grid[mask_99]) / trapz(pdf[mask_99], grid[mask_99])
     else:
         cvar_99 = var_99
 

@@ -1,6 +1,8 @@
 """Top-level orchestrator for portfolio risk-neutral PDF analysis."""
 
 import numpy as np
+trapz = getattr(np, 'trapezoid', getattr(np, 'trapz', None))
+
 import logging
 
 import logging
@@ -135,7 +137,7 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_mat
         pnl_grid = returns * positions[sym] * prices[sym]
         notional = positions[sym] * prices[sym]
         portfolio_pdf_vals = pdf_ret / notional
-        integral = np.trapz(portfolio_pdf_vals, pnl_grid)
+        integral = trapz(portfolio_pdf_vals, pnl_grid)
         if integral > 0:
             portfolio_pdf_vals = portfolio_pdf_vals / integral
         port_pnl, port_pdf = pnl_grid, portfolio_pdf_vals
@@ -203,7 +205,7 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
                     f = interp1d(returns, pdf_returns, kind='linear', bounds_error=False, fill_value=0.0)
                     new_returns = np.linspace(returns[0], returns[-1], 500)
                     resampled = np.maximum(f(new_returns), 0)
-                    integral = np.trapz(resampled, new_returns)
+                    integral = trapz(resampled, new_returns)
                     if integral > 0:
                         resampled = resampled / integral
                     ret_slices.append(new_returns)
@@ -234,7 +236,7 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
                 pnl = ret * positions[sym] * prices[sym]
                 notional = positions[sym] * prices[sym]
                 ppdf = pdf_ret / notional
-                integral = np.trapz(ppdf, pnl)
+                integral = trapz(ppdf, pnl)
                 if integral > 0:
                     ppdf = ppdf / integral
             else:
@@ -261,7 +263,7 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
                 f = interp1d(pnl, ppdf, kind='linear', bounds_error=False, fill_value=0.0)
                 new_pnl = np.linspace(pnl[0], pnl[-1], 500)
                 resampled = np.maximum(f(new_pnl), 0)
-                integral = np.trapz(resampled, new_pnl)
+                integral = trapz(resampled, new_pnl)
                 if integral > 0:
                     resampled = resampled / integral
                 port_slices_pnl.append(new_pnl)

@@ -19,36 +19,46 @@ def render_sidebar():
         
         html.Div("PORTFOLIO", className="section-label"),
         
-        dash_table.DataTable(
-            id='portfolio-table',
-            columns=[
-                {"name": "SYMBOL", "id": "Symbol", "editable": True},
-                {"name": "QTY", "id": "Quantity", "editable": True, "type": "numeric"}
-            ],
-            data=default_portfolio.to_dict('records'),
-            editable=True,
-            row_deletable=True,
-            style_table={'minWidth': '100%', 'marginBottom': '10px'},
-            style_cell={
-                'backgroundColor': '#000',
-                'color': '#fff',
-                'border': '1px solid #222',
-                'fontFamily': 'JetBrains Mono',
-                'textAlign': 'left',
-                'padding': '8px'
-            },
-            style_header={
-                'backgroundColor': '#0a0a0a',
-                'fontWeight': 'normal',
-                'color': '#666',
-                'border': '1px solid #222',
-                'textTransform': 'uppercase',
-                'fontSize': '11px',
-                'letterSpacing': '1px'
-            }
-        ),
+        dcc.Store(id='portfolio-store', data=default_portfolio.to_dict('records')),
         
-        html.Button("+ ADD ASSET", id='add-row-btn', style={'marginBottom': '20px', 'fontSize': '11px', 'width': '100%', 'display': 'block', 'boxSizing': 'border-box'}),
+        # Dynamic List Container
+        html.Div(id='portfolio-list-container', style={'marginBottom': '10px'}),
+        
+        # Add Asset Form
+        html.Div([
+            dcc.Input(
+                id='add-symbol-input', 
+                type='text', 
+                placeholder='SYMBOL', 
+                style={
+                    'flex': '2', 'backgroundColor': '#0a0a0a', 'color': '#fff', 
+                    'border': '1px solid #222', 'padding': '8px', 
+                    'fontFamily': 'JetBrains Mono', 'fontSize': '11px',
+                    'marginRight': '5px', 'textTransform': 'uppercase'
+                }
+            ),
+            dcc.Input(
+                id='add-qty-input', 
+                type='number', 
+                placeholder='QTY', 
+                style={
+                    'flex': '1', 'backgroundColor': '#0a0a0a', 'color': '#fff', 
+                    'border': '1px solid #222', 'padding': '8px', 
+                    'fontFamily': 'JetBrains Mono', 'fontSize': '11px',
+                    'marginRight': '5px'
+                }
+            ),
+            html.Button(
+                "+", 
+                id='add-asset-submit-btn', 
+                style={
+                    'flex': '0 0 35px', 'backgroundColor': '#222', 'color': '#fff', 
+                    'border': '1px solid #333', 'cursor': 'pointer',
+                    'fontWeight': 'bold', 'fontSize': '14px', 'display': 'flex',
+                    'alignItems': 'center', 'justifyContent': 'center', 'transition': '0.2s background'
+                }
+            )
+        ], style={'display': 'flex', 'flexDirection': 'row', 'marginBottom': '25px', 'height': '35px'}),
         
         html.Div("CONTROLS", className="section-label"),
         

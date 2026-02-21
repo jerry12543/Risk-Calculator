@@ -3,6 +3,8 @@
 import sys
 import os
 import numpy as np
+trapz = getattr(np, 'trapezoid', getattr(np, 'trapz', None))
+
 import pytest
 from scipy.stats import norm
 
@@ -42,7 +44,7 @@ class TestExtractPDF:
             S0=100, r=0.05, T=0.25, sigma=0.20
         )
         s, p = pdf.extract_pdf(strikes, call_prices, r=0.05, tte=91.25)
-        integral = np.trapz(p, s)
+        integral = trapz(p, s)
         assert abs(integral - 1.0) < 0.05, f"PDF integral = {integral}"
 
     def test_pdf_mode_near_forward(self):
@@ -66,20 +68,20 @@ class TestPriceToReturnPDF:
         # Create a simple triangular PDF in price space
         strikes = np.linspace(80, 120, 500)
         p = np.maximum(1 - np.abs(strikes - 100) / 20, 0)
-        p = p / np.trapz(p, strikes)
+        p = p / trapz(p, strikes)
 
         returns, pdf_ret = pdf.price_pdf_to_return_pdf(strikes, p, S0=100)
-        integral = np.trapz(pdf_ret, returns)
+        integral = trapz(pdf_ret, returns)
         assert abs(integral - 1.0) < 0.02, f"Return PDF integral = {integral}"
 
     def test_return_space_centered_near_zero(self):
         """Return PDF mean should be near 0 for ATM symmetric PDF."""
         strikes = np.linspace(80, 120, 500)
         p = np.maximum(1 - np.abs(strikes - 100) / 20, 0)
-        p = p / np.trapz(p, strikes)
+        p = p / trapz(p, strikes)
 
         returns, pdf_ret = pdf.price_pdf_to_return_pdf(strikes, p, S0=100)
-        mean = np.trapz(returns * pdf_ret, returns)
+        mean = trapz(returns * pdf_ret, returns)
         assert abs(mean) < 0.05, f"Return PDF mean = {mean}"
 
 
@@ -90,7 +92,7 @@ class TestPortfolioPDF:
         """Create a Gaussian return PDF."""
         returns = np.linspace(mean - 4 * std, mean + 4 * std, n)
         p = norm.pdf(returns, loc=mean, scale=std)
-        p = p / np.trapz(p, returns)
+        p = p / trapz(p, returns)
         return returns, p
 
     def test_portfolio_pdf_integrates_to_one(self):
@@ -103,7 +105,7 @@ class TestPortfolioPDF:
         prices = {"A": 150.0, "B": 200.0}
 
         pnl, ppdf = pdf.portfolio_pdf(stock_pdfs, positions, prices)
-        integral = np.trapz(ppdf, pnl)
+        integral = trapz(ppdf, pnl)
         assert abs(integral - 1.0) < 0.05, f"Portfolio PDF integral = {integral}"
 
     def test_single_stock_portfolio(self):
@@ -114,7 +116,7 @@ class TestPortfolioPDF:
         prices = {"A": 150.0}
 
         pnl, ppdf = pdf.portfolio_pdf(stock_pdfs, positions, prices)
-        integral = np.trapz(ppdf, pnl)
+        integral = trapz(ppdf, pnl)
         assert abs(integral - 1.0) < 0.05
 
     def test_convolution_widens_distribution(self):
@@ -127,14 +129,14 @@ class TestPortfolioPDF:
         positions_1 = {"A": 100}
         prices_1 = {"A": 100.0}
         pnl_1, ppdf_1 = pdf.portfolio_pdf(stock_pdfs_1, positions_1, prices_1)
-        std_1 = np.sqrt(np.trapz((pnl_1 - np.trapz(pnl_1 * ppdf_1, pnl_1))**2 * ppdf_1, pnl_1))
+        std_1 = np.sqrt(trapz((pnl_1 - trapz(pnl_1 * ppdf_1, pnl_1))**2 * ppdf_1, pnl_1))
 
         # Two stocks (independent)
         stock_pdfs_2 = {"A": (ret_a, pdf_a), "B": (ret_b, pdf_b)}
         positions_2 = {"A": 100, "B": 100}
         prices_2 = {"A": 100.0, "B": 100.0}
         pnl_2, ppdf_2 = pdf.portfolio_pdf(stock_pdfs_2, positions_2, prices_2)
-        std_2 = np.sqrt(np.trapz((pnl_2 - np.trapz(pnl_2 * ppdf_2, pnl_2))**2 * ppdf_2, pnl_2))
+        std_2 = np.sqrt(trapz((pnl_2 - trapz(pnl_2 * ppdf_2, pnl_2))**2 * ppdf_2, pnl_2))
 
         assert std_2 > std_1, f"Two-stock std {std_2} should be > single-stock std {std_1}"
 
@@ -146,7 +148,7 @@ class TestCopulaPDF:
         """Create a Gaussian return PDF."""
         returns = np.linspace(mean - 4 * std, mean + 4 * std, n)
         p = norm.pdf(returns, loc=mean, scale=std)
-        p = p / np.trapz(p, returns)
+        p = p / trapz(p, returns)
         return returns, p
 
     def test_copula_pdf_integrates_to_one(self):
@@ -164,7 +166,7 @@ class TestCopulaPDF:
             stock_pdfs, positions, prices,
             correlation_matrix=corr, cfg=cfg,
         )
-        integral = np.trapz(ppdf, pnl)
+        integral = trapz(ppdf, pnl)
         assert abs(integral - 1.0) < 0.05, f"Copula PDF integral = {integral}"
 
     def test_identity_corr_approx_convolution(self):

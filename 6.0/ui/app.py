@@ -69,14 +69,14 @@ app.layout = dbc.Container(
     Output("correlation-matrix-graph", "figure"),
     Input("analyze-btn", "n_clicks"),
     Input("tabs", "value"),
-    State("portfolio-table", "data"),
+    State("portfolio-store", "data"),
     State("tte-slider", "value"),
     State("force-fetch-check", "value")
 )
 def update_dashboard(n_clicks, tab_value, rows, tte, force_fetch):
     # Try to parse the user portfolio dictionary
     positions = {}
-    for row in rows:
+    for row in (rows or []):
         symbol = row.get('Symbol')
         qty = row.get('Quantity')
         if symbol and str(symbol).strip() != "" and qty is not None and str(qty).strip() != "":
@@ -146,17 +146,88 @@ def update_dashboard(n_clicks, tab_value, rows, tte, force_fetch):
     
     return content, metrics_html, corr_fig
 
-# Client-side addition of new editable rows
+# Update portfolio store (add/delete logic)
 @app.callback(
-    Output('portfolio-table', 'data'),
-    Input('add-row-btn', 'n_clicks'),
-    State('portfolio-table', 'data'),
-    State('portfolio-table', 'columns')
+    Output('portfolio-store', 'data'),
+    [Input('add-asset-submit-btn', 'n_clicks'),
+     Input({'type': 'delete-asset-btn', 'index': dash.dependencies.ALL}, 'n_clicks')],
+    [State('add-symbol-input', 'value'),
+     State('add-qty-input', 'value'),
+     State('portfolio-store', 'data')]
 )
-def add_row(n_clicks, rows, columns):
-    if n_clicks is not None:
-        rows.append({c['id']: '' for c in columns})
-    return rows
+def update_portfolio_store(add_clicks, delete_clicks, symbol, qty, current_data):
+    ctx = dash.callback_context
+    if not ctx.triggered:
+        return current_data
+    
+    trigger_id = ctx.triggered[0]['prop_id'].split('.')[0]
+    current_data = current_data or []
+    
+    # Handle Add
+    if trigger_id == 'add-asset-submit-btn':
+        if symbol and str(symbol).strip() and qty is not None:
+            new_sym = str(symbol).strip().upper()
+            # If exists, update qty, else append
+            existing = next((item for item in current_data if item['Symbol'] == new_sym), None)
+            if existing:
+                existing['Quantity'] = existing['Quantity'] + qty # allow additive
+            else:
+                current_data.append({'Symbol': new_sym, 'Quantity': qty})
+                
+    # Handle Delete
+    elif 'delete-asset-btn' in trigger_id:
+        import json
+        delete_info = json.loads(trigger_id)
+        symbol_to_delete = delete_info['index']
+        current_data = [item for item in current_data if item['Symbol'] != symbol_to_delete]
+        
+    return current_data
+
+# Clear inputs after add
+@app.callback(
+    [Output('add-symbol-input', 'value'), Output('add-qty-input', 'value')],
+    Input('add-asset-submit-btn', 'n_clicks'),
+    prevent_initial_call=True
+)
+def clear_inputs(n_clicks):
+    return "", ""
+
+# Render the dynamic list
+@app.callback(
+    Output('portfolio-list-container', 'children'),
+    Input('portfolio-store', 'data')
+)
+def render_portfolio_list(data):
+    if not data:
+        return html.Div("Empty Portfolio", style={'color': '#666', 'fontStyle': 'italic', 'fontSize': '11px'})
+        
+    pills = []
+    for item in data:
+        sym = item['Symbol']
+        qty = item['Quantity']
+        pills.append(
+            html.Div(
+                [
+                    html.Span(f"{sym} | {qty}", style={'flexGrow': 1}),
+                    html.Button(
+                        "×", 
+                        id={'type': 'delete-asset-btn', 'index': sym},
+                        style={
+                            'background': 'none', 'border': 'none', 'color': '#ff4444',
+                            'cursor': 'pointer', 'fontSize': '14px', 'marginLeft': '10px',
+                            'padding': '0 5px'
+                        }
+                    )
+                ],
+                style={
+                    'display': 'flex', 'alignItems': 'center', 'backgroundColor': '#111',
+                    'border': '1px solid #333', 'padding': '6px 10px', 'marginBottom': '6px',
+                    'fontFamily': 'JetBrains Mono', 'fontSize': '11px', 'color': '#ccc',
+                    'borderRadius': '3px'
+                }
+            )
+        )
+    return pills
 
 if __name__ == "__main__":
     app.run(debug=True, port=8050)

@@ -3,6 +3,8 @@
 import sys
 import os
 import numpy as np
+trapz = getattr(np, 'trapezoid', getattr(np, 'trapz', None))
+
 import pytest
 from unittest.mock import patch, MagicMock
 from scipy.stats import norm
@@ -19,7 +21,7 @@ class TestBuildSingleSmoke:
         """Create a Gaussian return PDF."""
         returns = np.linspace(mean - 4 * std, mean + 4 * std, n)
         p = norm.pdf(returns, loc=mean, scale=std)
-        p = p / np.trapz(p, returns)
+        p = p / trapz(p, returns)
         return returns, p
 
     def _make_mock_iv_surface(self):

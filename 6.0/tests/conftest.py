@@ -1,6 +1,8 @@
 """Shared test fixtures for v6 test suite."""
 
 import numpy as np
+trapz = getattr(np, 'trapezoid', getattr(np, 'trapz', None))
+
 import pandas as pd
 import pytest
 from scipy.stats import norm
@@ -101,6 +103,6 @@ def normal_pdf():
     x = np.linspace(-5, 5, 10001)
     pdf = norm.pdf(x)
     # Normalize to integrate to 1 on this grid
-    integral = np.trapz(pdf, x)
+    integral = trapz(pdf, x)
     pdf = pdf / integral
     return x, pdf
