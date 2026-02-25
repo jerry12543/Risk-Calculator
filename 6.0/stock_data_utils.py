@@ -180,6 +180,47 @@ def fetch_stock_price(symbol: str, force: bool = False, cfg: RiskConfig | None =
     return price
 
 
+def fetch_dividend_yield(
+    symbol: str,
+    price: float | None = None,
+    force: bool = False,
+    cfg: RiskConfig | None = None,
+) -> float:
+    """Fetch trailing dividend yield for a symbol.
+
+    Attempts to use Yahoo Finance info fields first, then falls back to
+    trailing 12-month dividends divided by the current price.
+    """
+    symbol = validate_symbol(symbol)
+    if price is None:
+        try:
+            price = fetch_stock_price(symbol, force=force, cfg=cfg)
+        except Exception:
+            price = None
+
+    ticker = yf.Ticker(symbol)
+    try:
+        info = ticker.get_info()
+        for key in ("dividendYield", "trailingAnnualDividendYield"):
+            val = info.get(key)
+            if val is not None:
+                return float(val)
+    except Exception:
+        pass
+
+    try:
+        divs = ticker.dividends
+        if divs is None or len(divs) == 0 or price is None or price <= 0:
+            return 0.0
+        cutoff = pd.Timestamp.now(tz=divs.index.tz) - pd.Timedelta(days=365)
+        trailing = divs[divs.index >= cutoff].sum()
+        if trailing <= 0:
+            return 0.0
+        return float(trailing / price)
+    except Exception:
+        return 0.0
+
+
 def scrape_stock_data(symbol: str, process: bool = False) -> None:
     """
     Scrape data from Yahoo Finance for the given symbol.

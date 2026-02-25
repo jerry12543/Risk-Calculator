@@ -11,6 +11,9 @@ import stock_data_utils
 import iv_surface
 import pdf
 from config import RiskConfig, DEFAULT_CONFIG
+from rates import rate_for_tte
+from scenarios import Scenario, apply_scenario, shift_yield_curve
+from iv_surface import compute_iv_cache_key
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +27,11 @@ def analyze_portfolio(
     force_fetch: bool = False,
     use_copula: bool = True,
     correlation_period: str = "1y",
+    yield_curve: dict[float, float] | list[tuple[float, float]] | None = None,
+    dividend_yields: dict[str, float] | None = None,
+    use_physical_measure: bool = False,
+    equity_risk_premium: float = 0.0,
+    prefetch_data: bool = True,
     cfg: RiskConfig | None = None,
 ) -> dict:
     """
@@ -44,6 +52,10 @@ def analyze_portfolio(
             If False, uses independence-assuming convolution.
         correlation_period: Historical lookback for correlation estimation
             (yfinance format, e.g. "1y", "6mo").
+        yield_curve: Optional term structure of rates as (tte_days, rate) pairs.
+        dividend_yields: Optional per-symbol dividend yields (annualized).
+        use_physical_measure: If True, tilt PDFs to a physical-measure target mean.
+        equity_risk_premium: Annualized premium added to (r - q) for physical measure.
 
     Returns:
         Dict with keys:
@@ -74,18 +86,55 @@ def analyze_portfolio(
 
     symbols = list(positions.keys())
     prices = {}
+    dividends = {}
     iv_surfaces = {}
 
-    # Step 1: Fetch data and build IV surfaces (once per stock)
+    # Step 1: Fetch data (optionally prefetch) and build IV surfaces (once per stock)
+    if prefetch_data and len(symbols) > 1:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        def _fetch(sym: str):
+            return (
+                sym,
+                stock_data_utils.fetch_stock_price(sym, force=force_fetch, cfg=cfg),
+                stock_data_utils.fetch_options_data(sym, process=True, force=force_fetch, cfg=cfg),
+            )
+
+        fetch_results = {}
+        with ThreadPoolExecutor(max_workers=min(len(symbols), cfg.max_fetch_workers)) as executor:
+            futures = {executor.submit(_fetch, symbol): symbol for symbol in symbols}
+            for future in as_completed(futures):
+                sym = futures[future]
+                try:
+                    sym, S0, options_data = future.result()
+                except Exception as e:
+                    logger.error(f"[analyze_portfolio] Prefetch failed for {sym}: {e}")
+                    raise
+                fetch_results[sym] = (S0, options_data)
+    else:
+        fetch_results = {}
+        for symbol in symbols:
+            S0 = stock_data_utils.fetch_stock_price(symbol, force=force_fetch, cfg=cfg)
+            options_data = stock_data_utils.fetch_options_data(symbol, process=True, force=force_fetch, cfg=cfg)
+            fetch_results[symbol] = (S0, options_data)
+
     for symbol in symbols:
         logger.info(f"[analyze_portfolio] Fetching data for {symbol}...")
-        S0 = stock_data_utils.fetch_stock_price(symbol, force=force_fetch, cfg=cfg)
-        options_data = stock_data_utils.fetch_options_data(symbol, process=True, force=force_fetch, cfg=cfg)
+        S0, options_data = fetch_results[symbol]
         prices[symbol] = S0
+        if dividend_yields and symbol in dividend_yields:
+            q = float(dividend_yields[symbol])
+        else:
+            q = stock_data_utils.fetch_dividend_yield(symbol, price=S0, force=force_fetch, cfg=cfg)
+        dividends[symbol] = q
 
         logger.info(f"[analyze_portfolio] Building IV surface for {symbol}...")
+        try:
+            cache_key = compute_iv_cache_key(options_data, S0=S0, r=r, q=q, yield_curve=yield_curve, cfg=cfg)
+        except Exception:
+            cache_key = None
         delta_grid, tte_grid, vol_surface = iv_surface.build_iv_surface(
-            options_data, S0=S0, r=r, cfg=cfg
+            options_data, S0=S0, r=r, q=q, yield_curve=yield_curve, cache_key=cache_key, cfg=cfg
         )
         iv_surfaces[symbol] = (delta_grid, tte_grid, vol_surface)
 
@@ -99,19 +148,95 @@ def analyze_portfolio(
 
     result = {
         "prices": prices,
+        "dividend_yields": dividends,
         "iv_surfaces": iv_surfaces,
         "correlation_matrix": correlation_matrix,
     }
 
     if surface_mode:
-        result.update(_build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, correlation_matrix, cfg))
+        result.update(_build_surface(
+            positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
+            correlation_matrix, dividends, yield_curve, use_physical_measure,
+            equity_risk_premium, cfg
+        ))
     else:
-        result.update(_build_single(positions, prices, iv_surfaces, r, target_tte, correlation_matrix, cfg))
+        result.update(_build_single(
+            positions, prices, iv_surfaces, r, target_tte,
+            correlation_matrix, dividends, yield_curve,
+            use_physical_measure, equity_risk_premium, cfg
+        ))
 
     return result
 
 
-def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_matrix=None, cfg=None):
+def analyze_scenarios(
+    positions: dict[str, int],
+    r: float,
+    scenarios: list[Scenario],
+    target_tte: float | None = None,
+    tte_range: tuple[float, float] | None = None,
+    n_tte_steps: int = 30,
+    force_fetch: bool = False,
+    use_copula: bool = True,
+    correlation_period: str = "1y",
+    yield_curve: dict[float, float] | list[tuple[float, float]] | None = None,
+    dividend_yields: dict[str, float] | None = None,
+    use_physical_measure: bool = False,
+    equity_risk_premium: float = 0.0,
+    cfg: RiskConfig | None = None,
+) -> dict[str, dict]:
+    """Run scenario analysis off a single base fetch/surface build."""
+    base = analyze_portfolio(
+        positions=positions,
+        r=r,
+        target_tte=target_tte,
+        tte_range=tte_range,
+        n_tte_steps=n_tte_steps,
+        force_fetch=force_fetch,
+        use_copula=use_copula,
+        correlation_period=correlation_period,
+        yield_curve=yield_curve,
+        dividend_yields=dividend_yields,
+        use_physical_measure=use_physical_measure,
+        equity_risk_premium=equity_risk_premium,
+        cfg=cfg,
+    )
+
+    results = {"base": base}
+    prices = base["prices"]
+    iv_surfaces = base["iv_surfaces"]
+    dividends = base.get("dividend_yields", {})
+    corr = base.get("correlation_matrix", None)
+
+    for scn in scenarios:
+        scn_prices, scn_surfaces = apply_scenario(prices, iv_surfaces, scn)
+        scn_curve = shift_yield_curve(yield_curve, scn.rate_shift)
+        if tte_range is None:
+            res = _build_single(
+                positions, scn_prices, scn_surfaces, r + scn.rate_shift,
+                target_tte, corr, dividends, scn_curve,
+                use_physical_measure, equity_risk_premium, cfg
+            )
+        else:
+            res = _build_surface(
+                positions, scn_prices, scn_surfaces, r + scn.rate_shift,
+                tte_range, n_tte_steps, corr, dividends, scn_curve,
+                use_physical_measure, equity_risk_premium, cfg
+            )
+        results[scn.name] = {
+            **res,
+            "prices": scn_prices,
+            "iv_surfaces": scn_surfaces,
+            "correlation_matrix": corr,
+            "dividend_yields": dividends,
+        }
+    return results
+
+
+def _build_single(positions, prices, iv_surfaces, r, target_tte,
+                  correlation_matrix=None, dividend_yields=None,
+                  yield_curve=None, use_physical_measure=False,
+                  equity_risk_premium=0.0, cfg=None):
     """Extract PDFs at a single TTE."""
     symbols = list(positions.keys())
     stock_pdfs = {}
@@ -120,16 +245,23 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_mat
     for symbol in symbols:
         S0 = prices[symbol]
         delta_grid, tte_grid, vol_surface = iv_surfaces[symbol]
+        q = 0.0 if not dividend_yields else float(dividend_yields.get(symbol, 0.0))
 
         effective_tte = max(tte_grid.min(), min(target_tte, tte_grid.max()))
         if effective_tte != target_tte:
             logger.warning(f"[analyze_portfolio] target_tte={target_tte} clamped to {effective_tte} for {symbol}.")
 
+        r_tte = rate_for_tte(effective_tte, r, yield_curve)
         strikes, call_prices = pdf.iv_surface_to_call_prices(
-            vol_surface, tte_grid, delta_grid, S0=S0, r=r, target_tte=effective_tte, cfg=cfg
+            vol_surface, tte_grid, delta_grid, S0=S0, r=r_tte, q=q, target_tte=effective_tte, cfg=cfg
         )
-        strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r, tte=effective_tte, cfg=cfg)
+        strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r_tte, tte=effective_tte, cfg=cfg)
         returns, pdf_returns = pdf.price_pdf_to_return_pdf(strikes_pdf, pdf_values, S0=S0)
+
+        if use_physical_measure:
+            T = effective_tte / 365.0
+            target_mean = (r_tte - q + equity_risk_premium) * T
+            returns, pdf_returns = pdf.adjust_pdf_physical(returns, pdf_returns, target_mean)
 
         stock_pdfs[symbol] = (returns, pdf_returns)
         stats[symbol] = pdf.pdf_statistics(returns, pdf_returns)
@@ -170,7 +302,10 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_mat
 MIN_TTE_DAYS = 5.0  # BSM delta is ill-conditioned below this
 
 
-def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, correlation_matrix=None, cfg=None):
+def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
+                   correlation_matrix=None, dividend_yields=None,
+                   yield_curve=None, use_physical_measure=False,
+                   equity_risk_premium=0.0, cfg=None):
     """Extract PDFs across a range of TTEs to build a surface."""
     symbols = list(positions.keys())
     tte_start = max(tte_range[0], MIN_TTE_DAYS)
@@ -185,6 +320,7 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
     for symbol in symbols:
         S0 = prices[symbol]
         delta_grid, tte_grid, vol_surface = iv_surfaces[symbol]
+        q = 0.0 if not dividend_yields else float(dividend_yields.get(symbol, 0.0))
 
         logger.info(f"[analyze_portfolio] Building PDF surface for {symbol} across {n_tte_steps} TTEs...")
 
@@ -193,11 +329,16 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
         for tte in tte_values:
             effective_tte = max(tte_grid.min(), min(tte, tte_grid.max()))
             try:
+                r_tte = rate_for_tte(effective_tte, r, yield_curve)
                 strikes, call_prices = pdf.iv_surface_to_call_prices(
-                    vol_surface, tte_grid, delta_grid, S0=S0, r=r, target_tte=effective_tte, cfg=cfg
+                    vol_surface, tte_grid, delta_grid, S0=S0, r=r_tte, q=q, target_tte=effective_tte, cfg=cfg
                 )
-                strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r, tte=effective_tte, cfg=cfg)
+                strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r_tte, tte=effective_tte, cfg=cfg)
                 returns, pdf_returns = pdf.price_pdf_to_return_pdf(strikes_pdf, pdf_values, S0=S0)
+                if use_physical_measure:
+                    T = effective_tte / 365.0
+                    target_mean = (r_tte - q + equity_risk_premium) * T
+                    returns, pdf_returns = pdf.adjust_pdf_physical(returns, pdf_returns, target_mean)
                 raw_slices.append((returns, pdf_returns))
             except Exception as e:
                 logger.warning(f"[analyze_portfolio] Failed PDF at TTE={tte:.0f}d for {symbol}: {e}")

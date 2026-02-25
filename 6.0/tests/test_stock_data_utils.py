@@ -213,6 +213,37 @@ class TestSymbolValidation:
                 stock_data_utils.validate_symbol(sym)
 
 
+class TestDividendYield:
+    """Test dividend yield sourcing."""
+
+    def test_dividend_yield_from_info(self, monkeypatch):
+        class DummyTicker:
+            def get_info(self):
+                return {"dividendYield": 0.015}
+
+            @property
+            def dividends(self):
+                return pd.Series(dtype=float)
+
+        monkeypatch.setattr(stock_data_utils.yf, "Ticker", lambda symbol: DummyTicker())
+        y = stock_data_utils.fetch_dividend_yield("AAPL", price=100.0)
+        assert abs(y - 0.015) < 1e-9
+
+    def test_dividend_yield_from_trailing_dividends(self, monkeypatch):
+        class DummyTicker:
+            def get_info(self):
+                return {}
+
+            @property
+            def dividends(self):
+                idx = pd.date_range(end=pd.Timestamp.now(), periods=4, freq="90D")
+                return pd.Series([0.5, 0.5, 0.5, 0.5], index=idx)
+
+        monkeypatch.setattr(stock_data_utils.yf, "Ticker", lambda symbol: DummyTicker())
+        y = stock_data_utils.fetch_dividend_yield("AAPL", price=100.0)
+        assert abs(y - 0.02) < 1e-9
+
+
 class TestCacheStaleness:
     """Test parquet cache expiration via saved_at metadata."""
 

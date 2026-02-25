@@ -7,7 +7,8 @@ class RiskConfig:
     """Configuration parameters for risk-neutral PDF synthesis pipeline."""
     # Data Pipeline
     cache_ttl_minutes: int = 60
-    
+    max_fetch_workers: int = 10
+
     # Binomial Tree Model
     n_steps: int = 100
     binomial_method: str = "TRG"
@@ -32,5 +33,10 @@ class RiskConfig:
     n_copula_samples: int = 100_000
     n_copula_grid: int = 500
     copula_seed: int = 42
+
+    # IV Surface Cache
+    iv_cache_enabled: bool = True
+    iv_cache_ttl_minutes: int = 120
+    iv_cache_dir: str = "data/iv_cache"
 
 DEFAULT_CONFIG = RiskConfig()

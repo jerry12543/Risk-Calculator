@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import iv_surface
 from config import RiskConfig
+import option_calculations
 
 
 class TestRemoveOutliers:
@@ -108,3 +109,44 @@ class TestNoArbitrageConstraints:
         # We also know it should have actively constrained the 60-day to equal the 30-day
         # meaning at least some diffs should be basically exactly zero now.
         assert np.any(np.abs(diffs) < 1e-10), "Expected the constraint to actively clip some variances to zero-growth."
+
+
+class TestIVSurfaceCache:
+    """Test IV surface caching."""
+
+    def test_cache_hit(self, tmp_path, monkeypatch):
+        today = pd.Timestamp.today().normalize()
+        exp_30 = today + pd.Timedelta(days=30)
+        exp_60 = today + pd.Timedelta(days=60)
+
+        points = []
+        from tests.conftest import bs_call_price
+        for strike in [90, 95, 100, 105, 110]:
+            price_30 = bs_call_price(100.0, strike, 30.0 / 365.0, 0.05, 0.20)
+            price_60 = bs_call_price(100.0, strike, 60.0 / 365.0, 0.05, 0.22)
+            points.append((strike, price_30, "Call", 30, exp_30))
+            points.append((strike, price_60, "Call", 60, exp_60))
+
+        df = pd.DataFrame(points, columns=["strike", "mid", "type", "TTE (days)", "expiration"])
+        df["type"] = df["type"].astype("category")
+
+        cfg = RiskConfig(n_steps=50, n_delta_grid=10, n_tte_grid=10,
+                         iv_cache_enabled=True, iv_cache_ttl_minutes=999,
+                         iv_cache_dir=str(tmp_path))
+
+        cache_key = "cache_test"
+        d1, t1, v1 = iv_surface.build_iv_surface(
+            df, S0=100.0, r=0.05, cfg=cfg, cache_key=cache_key
+        )
+        assert (tmp_path / f"{cache_key}.npz").exists()
+
+        def _raise(*args, **kwargs):
+            raise AssertionError("fillDFIVDelta should not run on cache hit")
+
+        monkeypatch.setattr(option_calculations, "fillDFIVDelta", _raise)
+        d2, t2, v2 = iv_surface.build_iv_surface(
+            df, S0=100.0, r=0.05, cfg=cfg, cache_key=cache_key
+        )
+        assert np.allclose(d1, d2)
+        assert np.allclose(t1, t2)
+        assert np.allclose(v1, v2)

@@ -351,7 +351,10 @@ class FromRow:
         self.col_idx = col_idx
 
     def find(self, row):
-        model = binomial_model.fromSeries(row, self.S0, self.r, self.N, self.q, col_idx=self.col_idx)
+        r = self.r
+        if self.col_idx is not None and "r" in self.col_idx:
+            r = row[self.col_idx["r"]]
+        model = binomial_model.fromSeries(row, self.S0, r, self.N, self.q, col_idx=self.col_idx)
         self.IVInstance.model = model
         if self.col_idx is None:
             mid = row['mid']

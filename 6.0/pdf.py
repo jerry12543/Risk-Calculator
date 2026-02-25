@@ -22,6 +22,7 @@ def iv_surface_to_call_prices(
     S0: float,
     r: float,
     target_tte: float,
+    q: float = 0.0,
     cfg: RiskConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
@@ -40,6 +41,7 @@ def iv_surface_to_call_prices(
         S0: Current stock price.
         r: Risk-free rate (annualized).
         target_tte: Target time-to-expiration in days.
+        q: Dividend yield (annualized).
         cfg: Configuration parameters.
 
     Returns:
@@ -71,7 +73,7 @@ def iv_surface_to_call_prices(
     for delta, iv in zip(call_deltas, call_ivs):
         model = option_calculations.binomial_model(
             S0=S0, K=S0, T=T, r=r, sigma=float(iv), N=cfg.n_steps,
-            option_type='call', american=False
+            q=q, option_type='call', american=False
         )
         try:
             strike = model.DeltaToStrike(float(delta), tolerance=1e-2)
@@ -111,9 +113,9 @@ def iv_surface_to_call_prices(
 
     # Price European calls using vectorized Black-Scholes (replaces binomial loop)
     logger.info(f"[iv_surface_to_call_prices] Pricing {cfg.n_strike_grid} calls on uniform strike grid [{k_min:.1f}, {k_max:.1f}]...")
-    d1 = (np.log(S0 / strikes) + (r + 0.5 * ivs_uniform**2) * T) / (ivs_uniform * np.sqrt(T))
+    d1 = (np.log(S0 / strikes) + (r - q + 0.5 * ivs_uniform**2) * T) / (ivs_uniform * np.sqrt(T))
     d2 = d1 - ivs_uniform * np.sqrt(T)
-    call_prices = S0 * norm.cdf(d1) - strikes * np.exp(-r * T) * norm.cdf(d2)
+    call_prices = S0 * np.exp(-q * T) * norm.cdf(d1) - strikes * np.exp(-r * T) * norm.cdf(d2)
 
     return strikes, call_prices
 
@@ -221,6 +223,51 @@ def price_pdf_to_return_pdf(
         pdf_returns = pdf_returns / integral
 
     return returns, pdf_returns
+
+
+def adjust_pdf_physical(
+    returns: np.ndarray,
+    pdf: np.ndarray,
+    target_mean: float,
+    max_iter: int = 60,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Tilt a PDF to match a target mean return using exponential tilting.
+
+    If the target mean is outside the achievable range, falls back to
+    a simple mean shift of the return grid.
+    """
+    current_mean = trapz(returns * pdf, returns)
+    if abs(current_mean - target_mean) < 1e-8:
+        return returns, pdf
+
+    def _tilted_mean(theta: float) -> float:
+        w = pdf * np.exp(theta * returns)
+        integral = trapz(w, returns)
+        if integral <= 0:
+            return current_mean
+        w = w / integral
+        return trapz(returns * w, returns)
+
+    low, high = -50.0, 50.0
+    m_low, m_high = _tilted_mean(low), _tilted_mean(high)
+    if not (min(m_low, m_high) <= target_mean <= max(m_low, m_high)):
+        shift = target_mean - current_mean
+        return returns + shift, pdf
+
+    for _ in range(max_iter):
+        mid = 0.5 * (low + high)
+        m_mid = _tilted_mean(mid)
+        if m_mid < target_mean:
+            low = mid
+        else:
+            high = mid
+
+    theta = 0.5 * (low + high)
+    w = pdf * np.exp(theta * returns)
+    integral = trapz(w, returns)
+    if integral > 0:
+        w = w / integral
+    return returns, w
 
 
 def portfolio_pdf(

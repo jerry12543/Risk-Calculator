@@ -1,14 +1,21 @@
 """Implied volatility surface construction from raw options data."""
 
+from __future__ import annotations
+
 import numpy as np
 import pandas as pd
 from scipy.interpolate import interp1d
 from scipy.signal import savgol_filter
 from scipy.stats import iqr
 import logging
+from pathlib import Path
+import json
+from datetime import datetime, timezone, timedelta
+import hashlib
 
 import option_calculations
 from config import RiskConfig, DEFAULT_CONFIG
+from rates import rate_for_tte
 
 logger = logging.getLogger(__name__)
 
@@ -33,10 +40,86 @@ def remove_outliers(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarra
     return x[mask], y[mask]
 
 
+def _iv_cache_path(cfg: RiskConfig, cache_key: str) -> Path:
+    root = Path(cfg.iv_cache_dir)
+    if not root.is_absolute():
+        root = Path(__file__).resolve().parent / root
+    return root / f"{cache_key}.npz"
+
+
+def _load_iv_cache(cfg: RiskConfig, cache_key: str) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    if not cfg.iv_cache_enabled:
+        return None
+    path = _iv_cache_path(cfg, cache_key)
+    if not path.exists():
+        return None
+    try:
+        with np.load(path, allow_pickle=False) as data:
+            meta_raw = data["meta"].item()
+            meta = json.loads(meta_raw)
+            saved_at = datetime.fromisoformat(meta["saved_at"])
+            if datetime.now(timezone.utc) - saved_at > timedelta(minutes=cfg.iv_cache_ttl_minutes):
+                return None
+            return data["delta_grid"], data["tte_grid"], data["vol_surface"]
+    except Exception:
+        return None
+
+
+def _save_iv_cache(cfg: RiskConfig, cache_key: str,
+                   delta_grid: np.ndarray, tte_grid: np.ndarray, vol_surface: np.ndarray) -> None:
+    if not cfg.iv_cache_enabled:
+        return
+    path = _iv_cache_path(cfg, cache_key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    meta = {"saved_at": datetime.now(timezone.utc).isoformat()}
+    np.savez_compressed(path, delta_grid=delta_grid, tte_grid=tte_grid,
+                        vol_surface=vol_surface, meta=json.dumps(meta))
+
+
+def compute_iv_cache_key(
+    options_data: pd.DataFrame,
+    S0: float,
+    r: float,
+    q: float,
+    yield_curve: dict[float, float] | list[tuple[float, float]] | None,
+    cfg: RiskConfig,
+) -> str:
+    """Compute a stable cache key from data and config."""
+    if not isinstance(options_data, pd.DataFrame):
+        raise TypeError("options_data must be a DataFrame for cache key computation")
+    data_hash = pd.util.hash_pandas_object(options_data, index=False).values
+    h = hashlib.sha256()
+    h.update(data_hash.tobytes())
+    h.update(str(S0).encode("utf-8"))
+    h.update(str(r).encode("utf-8"))
+    h.update(str(q).encode("utf-8"))
+    if yield_curve is not None:
+        h.update(str(sorted(list(yield_curve))).encode("utf-8"))
+    h.update(
+        json.dumps(
+            {
+                "n_steps": cfg.n_steps,
+                "min_iv": cfg.min_iv,
+                "max_iv": cfg.max_iv,
+                "iv_precision": cfg.iv_precision,
+                "sg_window_iv": cfg.sg_window_iv,
+                "sg_polyorder_iv": cfg.sg_polyorder_iv,
+                "n_delta_grid": cfg.n_delta_grid,
+                "n_tte_grid": cfg.n_tte_grid,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+    )
+    return h.hexdigest()
+
+
 def build_iv_surface(
     options_data: pd.DataFrame,
     S0: float,
     r: float,
+    q: float = 0.0,
+    yield_curve: dict[float, float] | list[tuple[float, float]] | None = None,
+    cache_key: str | None = None,
     cfg: RiskConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
@@ -51,6 +134,8 @@ def build_iv_surface(
         options_data: Cleaned options DataFrame (columns: strike, mid, type, TTE (days), expiration).
         S0: Current stock price.
         r: Risk-free rate (annualized).
+        q: Dividend yield (annualized).
+        yield_curve: Optional term structure of rates as (tte_days, rate) pairs.
         cfg: Configuration parameters.
 
     Returns:
@@ -62,9 +147,20 @@ def build_iv_surface(
     if cfg is None:
         cfg = DEFAULT_CONFIG
 
+    if cache_key:
+        cached = _load_iv_cache(cfg, cache_key)
+        if cached is not None:
+            return cached
+
     logger.info("[build_iv_surface] Computing IV and Delta for all options...")
+    options_for_iv = options_data.copy()
+    if yield_curve is not None:
+        options_for_iv["r"] = options_for_iv["TTE (days)"].apply(
+            lambda d: rate_for_tte(float(d), r, yield_curve)
+        )
+
     options_with_iv = option_calculations.fillDFIVDelta(
-        options_data.copy(), N=cfg.n_steps, S0=S0, r=r,
+        options_for_iv, N=cfg.n_steps, S0=S0, r=r, q=q,
         minIV=cfg.min_iv, maxIV=cfg.max_iv, IVPrecision=cfg.iv_precision
     )
 
@@ -166,4 +262,6 @@ def build_iv_surface(
     vol_surface = np.nan_to_num(vol_surface, nan=0.0, posinf=0.0, neginf=0.0)
 
     logger.info("[build_iv_surface] IV surface construction complete.")
+    if cache_key:
+        _save_iv_cache(cfg, cache_key, delta_grid, tte_grid, vol_surface)
     return delta_grid, tte_grid, vol_surface

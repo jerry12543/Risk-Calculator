@@ -1,7 +1,8 @@
 # Plan
-- [ ] Identify the 4 xfailed tests and confirm if they should be fixed or remain expected.
-- [ ] Implement fixes for any xfailed tests that represent real defects.
-- [ ] Re-run tests in `risk-calculator` conda environment.
+- [x] Add IV surface caching (disk) keyed by options data + config, with TTL.
+- [x] Add optional prefetch of data for multiple symbols.
+- [x] Update tests for caching behavior.
+- [x] Re-run tests in `risk-calculator` conda environment.
 
 # Review
-- [x] Xfail items fixed; full suite: `conda run -n risk-calculator pytest -q 6.0/tests` -> 103 passed.
+- [x] IV surface caching and prefetch shipped; tests pass.

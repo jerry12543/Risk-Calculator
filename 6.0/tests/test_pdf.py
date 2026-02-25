@@ -85,6 +85,18 @@ class TestPriceToReturnPDF:
         assert abs(mean) < 0.05, f"Return PDF mean = {mean}"
 
 
+class TestPhysicalMeasure:
+    """Test physical-measure PDF adjustment."""
+
+    def test_adjust_pdf_physical_targets_mean(self):
+        returns = np.linspace(-0.2, 0.2, 500)
+        p = norm.pdf(returns, loc=0.0, scale=0.05)
+        p = p / trapz(p, returns)
+        target = 0.02
+        r_adj, p_adj = pdf.adjust_pdf_physical(returns, p, target)
+        mean = trapz(r_adj * p_adj, r_adj)
+        assert abs(mean - target) < 0.005
+
 class TestPortfolioPDF:
     """Test portfolio PDF convolution."""
 
