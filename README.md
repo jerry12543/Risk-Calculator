@@ -39,12 +39,21 @@ Risk_Calculator/
 │   ├── Breeden-Litzenberger-formula-for-risk-neutral-densities.ipynb
 │   └── archive/
 │
-├── 4.0/                    # v4 — production infrastructure (current)
+├── 4.0/                    # v4 — production infrastructure
 │   ├── stock_data_utils.py # Parquet storage, atomic writes, schema versioning
 │   ├── flow.ipynb          # End-to-end workflow notebook
 │   └── data/               # Parquet files (e.g. AMZN.parquet)
 │
-└── 5.0/                    # v5 — empty, next version placeholder
+├── 5.0/                    # v5 — skipped/placeholder
+│
+└── 6.0/                    # v6 — production-grade analytical terminal, interactive UI (current)
+    ├── ui/                 # Dash interactive dashboard components
+    ├── data/               # Cached options chains and stock metadata
+    ├── tests/              # Pytest battery for risk math and pipeline
+    ├── pdf.py              # Breeden-Litzenberger probability & Copula estimation
+    ├── portfolio.py        # Core orchestrator and risk integration
+    ├── option_calculations.py # Vectorized O(N) Binomial Trees
+    └── iv_surface.py       # Implied volatility surface generator
 ```
 
 ## Key Modules
@@ -163,3 +172,15 @@ v1 only:
 - Parquet metadata: `last_price`, `symbol`, `saved_at`, `schema_version` (v1.1)
 - `_retrieve_local_data()` reads price from metadata without loading the full DataFrame
 - End-to-end workflow defined in `flow.ipynb`
+
+### 5.0 — Placeholder
+- Skipped version placeholder.
+
+### 6.0 — Production-Ready Terminal
+- Interactive quantitative dashboard via Dash and Plotly (Dark theme Medallion Terminal)
+- Vectorized O(N) Binomial Trees for real-time pricing and IV calibration
+- Fast discrete KDE copula approach for portfolio PDF convolution
+- Centralized `RiskConfig` configuration management across all modules
+- 3D Volatility surface extraction and visualization
+- Enhanced data quality algorithms (filtering illiquid options, stale cache staleness detection)
+- Established Python packaging (`pyproject.toml`) and CI/CD GitHub Actions pipeline

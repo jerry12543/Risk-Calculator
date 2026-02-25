@@ -62,6 +62,11 @@ def analyze_portfolio(
     """
     if cfg is None:
         cfg = DEFAULT_CONFIG
+    if not positions:
+        raise ValueError("positions must be non-empty")
+    for sym, qty in positions.items():
+        if qty is None or int(qty) <= 0:
+            raise ValueError(f"Position for {sym} must be positive (got {qty})")
 
     surface_mode = tte_range is not None
     if not surface_mode and target_tte is None:
@@ -74,8 +79,8 @@ def analyze_portfolio(
     # Step 1: Fetch data and build IV surfaces (once per stock)
     for symbol in symbols:
         logger.info(f"[analyze_portfolio] Fetching data for {symbol}...")
-        S0 = stock_data_utils.fetch_stock_price(symbol, force=force_fetch)
-        options_data = stock_data_utils.fetch_options_data(symbol, process=True, force=force_fetch)
+        S0 = stock_data_utils.fetch_stock_price(symbol, force=force_fetch, cfg=cfg)
+        options_data = stock_data_utils.fetch_options_data(symbol, process=True, force=force_fetch, cfg=cfg)
         prices[symbol] = S0
 
         logger.info(f"[analyze_portfolio] Building IV surface for {symbol}...")
@@ -133,9 +138,13 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte, correlation_mat
     # Portfolio PDF
     if len(symbols) == 1:
         sym = symbols[0]
+        if positions[sym] <= 0:
+            raise ValueError(f"Position for {sym} must be positive (got {positions[sym]})")
         returns, pdf_ret = stock_pdfs[sym]
         pnl_grid = returns * positions[sym] * prices[sym]
         notional = positions[sym] * prices[sym]
+        if notional <= 0:
+            raise ValueError(f"Notional must be positive (got {notional})")
         portfolio_pdf_vals = pdf_ret / notional
         integral = trapz(portfolio_pdf_vals, pnl_grid)
         if integral > 0:
@@ -165,6 +174,8 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
     """Extract PDFs across a range of TTEs to build a surface."""
     symbols = list(positions.keys())
     tte_start = max(tte_range[0], MIN_TTE_DAYS)
+    if tte_range[1] <= tte_start:
+        raise ValueError(f"tte_range must end after {tte_start} days (got {tte_range[1]})")
     tte_values = np.linspace(tte_start, tte_range[1], n_tte_steps)
 
     # For each stock, build a surface: pdf_matrix[tte_idx, return_idx]
@@ -232,9 +243,13 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps, co
         try:
             if len(symbols) == 1:
                 sym = symbols[0]
+                if positions[sym] <= 0:
+                    raise ValueError(f"Position for {sym} must be positive (got {positions[sym]})")
                 ret, pdf_ret = stock_pdfs_at_tte[sym]
                 pnl = ret * positions[sym] * prices[sym]
                 notional = positions[sym] * prices[sym]
+                if notional <= 0:
+                    raise ValueError(f"Notional must be positive (got {notional})")
                 ppdf = pdf_ret / notional
                 integral = trapz(ppdf, pnl)
                 if integral > 0:

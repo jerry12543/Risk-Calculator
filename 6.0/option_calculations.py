@@ -62,12 +62,21 @@ class binomial_model:
         return self.__dict__
 
     @staticmethod
-    def fromSeries(row, S0: float, r: float, N: int | None = None, q: float = 0.0, cfg: RiskConfig | None = None):
+    def fromSeries(row, S0: float, r: float, N: int | None = None, q: float = 0.0,
+                   cfg: RiskConfig | None = None, col_idx: dict | None = None):
         """Return a new binomial_model instance from a DataFrame row."""
         if cfg is None:
             cfg = DEFAULT_CONFIG
         n_steps = N if N is not None else cfg.n_steps
-        return binomial_model(S0, row['strike'], row['TTE (days)'] / 365.0, r, 1.0, n_steps, q, row['type'], True)
+        if col_idx is None:
+            strike = row['strike']
+            tte_days = row['TTE (days)']
+            opt_type = row['type']
+        else:
+            strike = row[col_idx['strike']]
+            tte_days = row[col_idx['TTE (days)']]
+            opt_type = row[col_idx['type']]
+        return binomial_model(S0, strike, tte_days / 365.0, r, 1.0, n_steps, q, opt_type, True)
 
     def __set_vars__(self, method: Literal['CRR', 'JR', 'EQP', 'TRG']):
         """Set variables for the specified binomial method."""
@@ -97,7 +106,10 @@ class binomial_model:
             else:  # TRG
                 self.dxu = np.sqrt(self.sigma ** 2 * self.dt + nu ** 2 * self.dt ** 2)
                 self.dxd = -self.dxu
-                self.pu = 0.5 + 0.5 * nu * self.dt / self.dxu
+                if self.dxu == 0:
+                    self.pu = 0.5
+                else:
+                    self.pu = 0.5 + 0.5 * nu * self.dt / self.dxu
         self.pd = 1 - self.pu
 
     def CRR(self):
@@ -197,7 +209,7 @@ class binomial_model:
         """Find the strike price corresponding to a target delta via binary search.
 
         For calls: delta decreases as K increases (high K = OTM = low delta).
-        For puts: delta increases (becomes less negative) as K increases.
+        For puts: delta decreases (becomes more negative) as K increases.
         """
         # Bracket the strike: find [mini, maxi] that contains the target delta
         mini = self.S0 * 0.01
@@ -216,18 +228,11 @@ class binomial_model:
             mid = (mini + maxi) / 2
             self.K = mid
             current_delta = self.calc_delta()
-            # For calls: if current_delta > target, need higher K (less ITM)
-            # For puts: if current_delta > target (less negative), need lower K
-            if self.option_type.lower() == 'call':
-                if current_delta > delta:
-                    mini = mid
-                else:
-                    maxi = mid
-            else:  # put
-                if current_delta < delta:
-                    mini = mid
-                else:
-                    maxi = mid
+            # For both calls and puts, delta decreases as K increases.
+            if current_delta > delta:
+                mini = mid
+            else:
+                maxi = mid
 
         self.K = (mini + maxi) / 2
         return self.K
@@ -326,10 +331,10 @@ class findIV:
 class FromRow:
     """Compute IV and delta for a single option row."""
 
-    def __init__(self, S0: float, r: float, q: float = 0.0, 
-                 N: int | None = None, minIV: float | None = None, 
+    def __init__(self, S0: float, r: float, q: float = 0.0,
+                 N: int | None = None, minIV: float | None = None,
                  maxIV: float | None = None, IVPrecision: int | None = None,
-                 cfg: RiskConfig | None = None):
+                 cfg: RiskConfig | None = None, col_idx: dict | None = None):
         if cfg is None:
             cfg = DEFAULT_CONFIG
             
@@ -343,11 +348,16 @@ class FromRow:
         iv_prec = IVPrecision if IVPrecision is not None else cfg.iv_precision
         
         self.IVInstance = findIV(min_iv, max_iv, iv_prec)
+        self.col_idx = col_idx
 
     def find(self, row):
-        model = binomial_model.fromSeries(row, self.S0, self.r, self.N, self.q)
+        model = binomial_model.fromSeries(row, self.S0, self.r, self.N, self.q, col_idx=self.col_idx)
         self.IVInstance.model = model
-        IV = self.IVInstance.findClosest(row['mid'])
+        if self.col_idx is None:
+            mid = row['mid']
+        else:
+            mid = row[self.col_idx['mid']]
+        IV = self.IVInstance.findClosest(mid)
         model.sigma = IV
         # Keep delta consistent with BS-based IV (European delta)
         model.american = False
@@ -359,11 +369,17 @@ class FromRow:
 
 
 def fillDFIVDelta(options_data, S0: float, r: float, q: float = 0.0,
-                  N: int | None = None, minIV: float | None = None, 
+                  N: int | None = None, minIV: float | None = None,
                   maxIV: float | None = None, IVPrecision: int | None = None,
                   cfg: RiskConfig | None = None):
     """Compute IV and Delta for all rows in options_data using parallel processing."""
-    a = FromRow(S0=S0, r=r, q=q, N=N, minIV=minIV, maxIV=maxIV, IVPrecision=IVPrecision, cfg=cfg)
-    results = Parallel(n_jobs=-1)(delayed(a.process_row)(row) for _, row in options_data.iterrows())
+    col_idx = {col: i for i, col in enumerate(options_data.columns)}
+    a = FromRow(S0=S0, r=r, q=q, N=N, minIV=minIV, maxIV=maxIV, IVPrecision=IVPrecision, cfg=cfg, col_idx=col_idx)
+    rows = options_data.itertuples(index=False, name=None)
+    try:
+        results = Parallel(n_jobs=-1)(delayed(a.process_row)(row) for row in rows)
+    except (PermissionError, NotImplementedError, OSError):
+        # Some environments disallow process-based parallelism (e.g., sandboxed CI).
+        results = [a.process_row(row) for row in rows]
     options_data[['IV', 'Delta']] = pd.DataFrame(results, index=options_data.index)
     return options_data

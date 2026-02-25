@@ -43,7 +43,6 @@ class TestRemoveOutliers:
             idx = np.where(x == xv)[0][0]
             assert y[idx] == yv
 
-    @pytest.mark.xfail(reason="v5 bug: remove_outliers crashes on empty input")
     def test_empty_input(self):
         """Empty arrays should return empty arrays."""
         x = np.array([])

@@ -21,6 +21,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+DATA_DIR = (Path(__file__).resolve().parent / "data")
 
 _SYMBOL_PATTERN = re.compile(r'^[A-Z]{1,5}(\.[A-Z]{1,2})?$')
 
@@ -48,9 +49,9 @@ def validate_symbol(symbol: str) -> str:
 def save_data(symbol, options_df, last_price):
     """Atomic write with transaction-like safety."""
     symbol = validate_symbol(symbol)
-    Path("data").mkdir(parents=True, exist_ok=True)
-    path = f"data/{symbol}.parquet"
-    temp_path = f"data/.tmp_{symbol}.parquet"
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    path = DATA_DIR / f"{symbol}.parquet"
+    temp_path = DATA_DIR / f".tmp_{symbol}.parquet"
 
     metadata = {
         b"last_price": str(last_price).encode("utf-8"),
@@ -62,7 +63,7 @@ def save_data(symbol, options_df, last_price):
     try:
         table = pa.Table.from_pandas(options_df)
         table = table.replace_schema_metadata(metadata)
-        pq.write_table(table, temp_path, compression='zstd')
+        pq.write_table(table, str(temp_path), compression='zstd')
         Path(temp_path).rename(path)
     except Exception as e:
         logger.error(f"Save failed for {symbol}: {str(e)}")
@@ -90,8 +91,9 @@ def _retrieve_local_data(symbol: str, data_type: str, force: bool, cfg: RiskConf
     try:
         if cfg is None:
             cfg = DEFAULT_CONFIG
-            
-        metadata = pq.read_metadata(f"data/{symbol}.parquet").metadata
+
+        path = DATA_DIR / f"{symbol}.parquet"
+        metadata = pq.read_metadata(str(path)).metadata
         
         saved_at_str = metadata.get(b"saved_at")
         if saved_at_str:
@@ -103,7 +105,7 @@ def _retrieve_local_data(symbol: str, data_type: str, force: bool, cfg: RiskConf
         if data_type == "last_price":
             raw = metadata[b"last_price"]
             return pd.DataFrame({"last_price": [float(raw.decode("utf-8"))]})
-        df = pd.read_parquet(f"data/{symbol}.parquet")
+        df = pd.read_parquet(str(path))
         return df
     except (FileNotFoundError, KeyError):
         logger.error(f"[_retrieve_local_data] {data_type} not found in local storage for {symbol}. Raising exception.")

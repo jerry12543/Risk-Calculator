@@ -4,6 +4,7 @@ import numpy as np
 trapz = getattr(np, 'trapezoid', getattr(np, 'trapz', None))
 
 from scipy.interpolate import interp1d
+from scipy.signal import fftconvolve
 from scipy.signal import savgol_filter
 from scipy.stats import norm
 import logging
@@ -281,25 +282,43 @@ def _portfolio_pdf_convolve(
 
         # Convert returns to dollar P&L
         pnl = returns * notional
-        dpnl = pnl[1] - pnl[0] if len(pnl) > 1 else 1.0
+        if len(pnl) < 2:
+            raise ValueError(f"Insufficient grid points for {symbol} P&L PDF")
+        dpnl = pnl[1] - pnl[0]
+        if dpnl <= 0:
+            raise ValueError(f"Non-positive grid spacing for {symbol} (dpnl={dpnl})")
 
         # Scale PDF: f_pnl(x) = f_ret(x / notional) / notional
         pdf_pnl = pdf_ret / notional
 
         pnl_pdfs.append((pnl, pdf_pnl, dpnl))
 
+    # Resample all PDFs onto a common grid spacing to ensure valid convolution
+    dp = min(item[2] for item in pnl_pdfs)
+    resampled = []
+    for pnl, pdf_pnl, _ in pnl_pdfs:
+        grid = np.arange(pnl[0], pnl[-1] + 0.5 * dp, dp)
+        f = interp1d(pnl, pdf_pnl, kind="linear", bounds_error=False, fill_value=0.0)
+        pdf_new = np.maximum(f(grid), 0)
+        integral = trapz(pdf_new, grid)
+        if integral > 0:
+            pdf_new = pdf_new / integral
+        resampled.append((grid, pdf_new))
+
     # Sequential convolution
-    combined_pnl, combined_pdf = pnl_pdfs[0][0], pnl_pdfs[0][1]
+    combined_pnl, combined_pdf = resampled[0][0], resampled[0][1]
 
-    for i in range(1, len(pnl_pdfs)):
-        pnl_b, pdf_b, dpnl_b = pnl_pdfs[i]
+    for i in range(1, len(resampled)):
+        pnl_b, pdf_b = resampled[i]
 
-        # Convolve
-        conv = np.convolve(combined_pdf, pdf_b, mode='full')
+        # Convolve (FFT for larger arrays)
+        if len(combined_pdf) * len(pdf_b) > 1_000_000:
+            conv = fftconvolve(combined_pdf, pdf_b, mode='full')
+        else:
+            conv = np.convolve(combined_pdf, pdf_b, mode='full')
 
         # Build new P&L grid
         new_min = combined_pnl[0] + pnl_b[0]
-        dp = combined_pnl[1] - combined_pnl[0]
         new_grid = new_min + np.arange(len(conv)) * dp
 
         # Scale by grid spacing to maintain proper PDF

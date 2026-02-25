@@ -650,8 +650,8 @@ Design principles:
 ### 13.6 Priority
 | Item | Priority |
 |------|----------|
-| Dash skeleton: sidebar + portfolio inputs + PDF tab | P2 |
-| Full tab navigation, IV surface 3D view, correlation heatmap | P3 |
+| ~~Dash skeleton: sidebar + portfolio inputs + PDF tab~~ | Done |
+| ~~Full tab navigation, IV surface 3D view, correlation heatmap~~ | Done |
 | Real-time streaming / incremental updates | P3 (depends on §10.7) |
 
 ---
@@ -794,3 +794,13 @@ Design principles:
 - **Dependency Pinning (P1/Infra):** Swapped the raw unpinned `requirements.txt` into specific, guaranteed minimum version targets. Appended `plotly` and `dash` explicitly as dependencies for upcoming frontend implementations.
 - **CI/CD Pipeline (P1/Infra):** Established `.github/workflows/ci.yml` setting up an automated pipeline testing `python 3.11`, static linting using `flake8`, and behavioral assertion using `pytest`.
 - **Status:** Test suite passed 99 tests explicitly verifying new cache aging logic and avoiding package import conflicts. P1 is now officially fully complete!
+
+**Date:** 2026-02-23 (Phase 5 & 6 Update)
+**Environment:** `risk-calculator` conda env
+**Action:** Implemented the Interactive Web UI and 3D Visualizations.
+**Summary:**
+- **Interactive Dash UI (P2/UI):** Deployed `ui/app.py` serving a premium dark-themed "Medallion Terminal" dashboard. 
+- **Form-Based Portfolio Input (UI):** Replaced the generic `DataTable` with a custom flexbox form and dynamic `dcc.Store` updating state natively.
+- **3D Volatility Plotting & Charts (P3/UI):** Created interactive 3D Volatility surfaces mapping Delta/TTE/IV via Plotly tensor alignment, and a dynamic grayscale Correlation Matrix Heatmap.
+- **Automated Pipeline Fixes:** Resolved NumPy 2.0+ `np.trapz` deprecation issues scaling to `ubuntu-latest` and corrected Ubuntu git submodule missing URL crashes. 
+- **Status:** The interactive dashboard correctly visualizes PDFs, IV Surfaces, and computes tail risk mathematically. The UI is robust and aesthetic. Phase 5 and 6 are successfully completed.

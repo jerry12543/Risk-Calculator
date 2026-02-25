@@ -23,6 +23,8 @@ def remove_outliers(x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarra
     Returns:
         Filtered (x, y) arrays with outliers removed.
     """
+    if len(x) == 0 or len(y) == 0:
+        return x, y
     q1, q3 = np.percentile(y, [25, 75])
     iqr_value = iqr(y)
     lower_bound = q1 - 1.5 * iqr_value

@@ -166,7 +166,6 @@ class TestDeltaToStrike:
             f"delta={target_delta}: K={strike:.2f}, recovered={recovered_delta:.4f}"
         )
 
-    @pytest.mark.xfail(reason="v5 bug: DeltaToStrike binary search broken for put deltas")
     @pytest.mark.parametrize("target_delta", [-0.75, -0.50, -0.25])
     def test_put_roundtrip(self, standard_params, target_delta):
         """delta -> strike -> delta should be consistent for puts."""
