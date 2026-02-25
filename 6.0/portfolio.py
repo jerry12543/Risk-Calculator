@@ -89,6 +89,8 @@ def analyze_portfolio(
     prices = {}
     dividends = {}
     iv_surfaces = {}
+    timing = {}
+    t_start = time.perf_counter()
 
     # Step 1: Fetch data (optionally prefetch) and build IV surfaces (once per stock)
     if prefetch_data and len(symbols) > 1:
@@ -121,6 +123,7 @@ def analyze_portfolio(
 
     for symbol in symbols:
         logger.info(f"[analyze_portfolio] Fetching data for {symbol}...")
+        t_fetch = time.perf_counter()
         S0, options_data = fetch_results[symbol]
         prices[symbol] = S0
         if dividend_yields and symbol in dividend_yields:
@@ -128,8 +131,11 @@ def analyze_portfolio(
         else:
             q = stock_data_utils.fetch_dividend_yield(symbol, price=S0, force=force_fetch, cfg=cfg)
         dividends[symbol] = q
+        if cfg and cfg.enable_timing:
+            timing.setdefault("per_symbol", {})[symbol] = {"fetch_s": time.perf_counter() - t_fetch}
 
         logger.info(f"[analyze_portfolio] Building IV surface for {symbol}...")
+        t_iv = time.perf_counter()
         try:
             cache_key = compute_iv_cache_key(
                 options_data, S0=S0, r=r, q=q, yield_curve=yield_curve, symbol=symbol, cfg=cfg
@@ -140,6 +146,8 @@ def analyze_portfolio(
             options_data, S0=S0, r=r, q=q, yield_curve=yield_curve, cache_key=cache_key, cfg=cfg
         )
         iv_surfaces[symbol] = (delta_grid, tte_grid, vol_surface)
+        if cfg and cfg.enable_timing:
+            timing["per_symbol"][symbol]["iv_surface_s"] = time.perf_counter() - t_iv
 
     # Step 2: Estimate correlation matrix (if copula enabled and >1 stock)
     correlation_matrix = None
@@ -157,18 +165,25 @@ def analyze_portfolio(
     }
 
     if surface_mode:
-        result.update(_build_surface(
+        surface_result = _build_surface(
             positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
             correlation_matrix, dividends, yield_curve, use_physical_measure,
             equity_risk_premium, cfg
-        ))
+        )
+        result.update(surface_result)
     else:
-        result.update(_build_single(
+        single_result = _build_single(
             positions, prices, iv_surfaces, r, target_tte,
             correlation_matrix, dividends, yield_curve,
             use_physical_measure, equity_risk_premium, cfg
-        ))
+        )
+        result.update(single_result)
 
+    if cfg and cfg.enable_timing:
+        timing["total_s"] = time.perf_counter() - t_start
+        extra = result.get("timing", {})
+        extra.update(timing)
+        result["timing"] = extra
     return result
 
 
@@ -303,8 +318,10 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte,
     symbols = list(positions.keys())
     stock_pdfs = {}
     stats = {}
+    timing = {}
 
     for symbol in symbols:
+        t_sym = time.perf_counter()
         S0 = prices[symbol]
         delta_grid, tte_grid, vol_surface = iv_surfaces[symbol]
         q = 0.0 if not dividend_yields else float(dividend_yields.get(symbol, 0.0))
@@ -328,6 +345,8 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte,
         stock_pdfs[symbol] = (returns, pdf_returns)
         stats[symbol] = pdf.pdf_statistics(returns, pdf_returns)
         logger.info(f"[analyze_portfolio] {symbol} done. Mean: {stats[symbol]['mean']*100:.2f}%, Std: {stats[symbol]['std']*100:.2f}%")
+        if cfg and cfg.enable_timing:
+            timing[symbol] = time.perf_counter() - t_sym
 
     # Portfolio PDF
     if len(symbols) == 1:
@@ -358,6 +377,7 @@ def _build_single(positions, prices, iv_surfaces, r, target_tte,
         "individual_pdfs": stock_pdfs,
         "portfolio_pdf": (port_pnl, port_pdf),
         "statistics": stats,
+        "timing": {"single_symbol_s": timing} if cfg and cfg.enable_timing else {},
     }
 
 
@@ -392,7 +412,8 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
             try:
                 r_tte = rate_for_tte(effective_tte, r, yield_curve)
                 strikes, call_prices = pdf.iv_surface_to_call_prices(
-                    vol_surface, tte_grid, delta_grid, S0=S0, r=r_tte, q=q, target_tte=effective_tte, cfg=cfg
+                    vol_surface, tte_grid, delta_grid, S0=S0, r=r_tte, q=q,
+                    target_tte=effective_tte, fast_mode=(cfg.fast_surface if cfg else False), cfg=cfg
                 )
                 strikes_pdf, pdf_values = pdf.extract_pdf(strikes, call_prices, r=r_tte, tte=effective_tte, cfg=cfg)
                 returns, pdf_returns = pdf.price_pdf_to_return_pdf(strikes_pdf, pdf_values, S0=S0)
@@ -413,7 +434,8 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
         else:
             raw_slices = [_compute_slice(tte) for tte in tte_values]
         if cfg and cfg.enable_timing:
-            logger.info(f"[timing] {symbol} raw PDF slices: {(time.perf_counter() - t0):.3f}s")
+            timing_symbol = time.perf_counter() - t0
+            logger.info(f"[timing] {symbol} raw PDF slices: {timing_symbol:.3f}s")
 
         # Second pass: ensure all slices are exactly 500 points wide for the 2D parametric mesh
         pdf_slices = []
@@ -482,8 +504,10 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
             raw_port_slices = list(executor.map(lambda args: _compute_port_slice(args[0], args[1]), list(enumerate(tte_values))))
     else:
         raw_port_slices = [_compute_port_slice(t_idx, tte) for t_idx, tte in enumerate(tte_values)]
+    timing_port = None
     if cfg and cfg.enable_timing:
-        logger.info(f"[timing] Portfolio PDF slices: {(time.perf_counter() - t1):.3f}s")
+        timing_port = time.perf_counter() - t1
+        logger.info(f"[timing] Portfolio PDF slices: {timing_port:.3f}s")
 
     # Second pass: ensure exactly 500 points wide for the 2D parametric mesh
     port_slices_pnl = []
@@ -513,6 +537,7 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
     return {
         "pdf_surface": stock_surfaces,
         "portfolio_surface": (tte_values, port_matrix_pnl, port_matrix_pdf),
+        "timing": {"portfolio_slices_s": timing_port} if cfg and cfg.enable_timing else {},
     }
 
 

@@ -111,13 +111,17 @@ def render_sidebar():
         html.Div(id='metrics-container', children=[
             html.Div("Awaiting execution...", style={'color': '#333', 'fontStyle': 'italic', 'fontFamily': 'JetBrains Mono', 'fontSize': '12px'})
         ]),
-        
+
         dcc.Loading(
             id="loading-metrics",
             type="dot",
             color="#fff",
             children=[html.Div(id="loading-output")]
         ),
+        html.Div("TIMING", className="section-label"),
+        html.Div(id='timing-container', children=[
+            html.Div("Timing unavailable.", style={'color': '#333', 'fontStyle': 'italic', 'fontFamily': 'JetBrains Mono', 'fontSize': '12px'})
+        ]),
         html.Div(
             id="prefetch-status",
             style={'color': '#555', 'fontFamily': 'JetBrains Mono', 'fontSize': '10px', 'marginTop': '8px'}
@@ -143,5 +147,31 @@ def render_metrics_panel(results_dict):
                 html.Span(label),
                 html.Span(val, className='metric-value')
             ], className='metric-row')
+        )
+    return html.Div(components)
+
+
+def render_timing_panel(timing_dict):
+    """Render timing metrics."""
+    if not timing_dict:
+        return html.Div("Timing unavailable.", style={'color': '#333', 'fontStyle': 'italic', 'fontFamily': 'JetBrains Mono', 'fontSize': '12px'})
+
+    def _flatten_timing(obj, prefix=""):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                next_prefix = f"{prefix}.{key}" if prefix else str(key)
+                yield from _flatten_timing(value, next_prefix)
+        else:
+            yield prefix, obj
+
+    components = []
+    for label, value in _flatten_timing(timing_dict):
+        try:
+            rendered_value = f"{float(value):.3f}s"
+        except (TypeError, ValueError):
+            rendered_value = str(value)
+        components.append(
+            html.Div([html.Span(label), html.Span(rendered_value, className='metric-value')],
+                     className='metric-row')
         )
     return html.Div(components)

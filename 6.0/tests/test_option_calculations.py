@@ -3,6 +3,7 @@
 import sys
 import os
 import numpy as np
+import pandas as pd
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -358,3 +359,14 @@ class TestFillDFIVDelta:
         )
         for iv in result["IV"]:
             assert iv >= 0 or iv == -1, f"Invalid IV: {iv}"
+
+    def test_empty_input(self):
+        """Empty input should return empty IV/Delta columns without error."""
+        empty = pd.DataFrame(columns=["strike", "mid", "type", "TTE (days)", "expiration"])
+        result = option_calculations.fillDFIVDelta(
+            empty, N=100, S0=100.0, r=0.05,
+            minIV=0.0, maxIV=5.0, IVPrecision=2,
+        )
+        assert "IV" in result.columns
+        assert "Delta" in result.columns
+        assert len(result) == 0

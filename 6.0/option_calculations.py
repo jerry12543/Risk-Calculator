@@ -376,6 +376,11 @@ def fillDFIVDelta(options_data, S0: float, r: float, q: float = 0.0,
                   maxIV: float | None = None, IVPrecision: int | None = None,
                   cfg: RiskConfig | None = None):
     """Compute IV and Delta for all rows in options_data using parallel processing."""
+    if options_data is None or len(options_data) == 0:
+        empty = options_data.copy() if options_data is not None else pd.DataFrame()
+        empty["IV"] = pd.Series(dtype=float)
+        empty["Delta"] = pd.Series(dtype=float)
+        return empty
     col_idx = {col: i for i, col in enumerate(options_data.columns)}
     a = FromRow(S0=S0, r=r, q=q, N=N, minIV=minIV, maxIV=maxIV, IVPrecision=IVPrecision, cfg=cfg, col_idx=col_idx)
     rows = options_data.itertuples(index=False, name=None)

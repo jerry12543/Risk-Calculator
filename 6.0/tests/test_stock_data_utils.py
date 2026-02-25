@@ -125,6 +125,33 @@ class TestCleanOptionsData:
         assert len(result) == 1
         assert result.iloc[0]["strike"] == 100.0
 
+    def test_liquidity_fallback_for_large_sparse_chain(self):
+        """Large chains should relax volume/OI filters when strict pass is too sparse."""
+        today = pd.Timestamp.today().normalize()
+        exp_30 = (today + pd.Timedelta(days=30)).strftime("%Y-%m-%d")
+        exp_60 = (today + pd.Timedelta(days=60)).strftime("%Y-%m-%d")
+
+        n = 60
+        strikes = np.linspace(80, 140, n)
+        bids = np.linspace(1.0, 6.0, n)
+        asks = bids + 0.4  # Spread ratio below 50% across rows
+
+        df = pd.DataFrame(
+            {
+                "strike": strikes,
+                "bid": bids,
+                "ask": asks,
+                "volume": np.full(n, 1),        # Would fail strict volume >= 10
+                "openInterest": np.full(n, 0),  # Would fail strict OI >= 100
+                "type": pd.Categorical(["Call"] * n, categories=["Call", "Put"]),
+                "expiration": [exp_30] * (n // 2) + [exp_60] * (n - n // 2),
+            }
+        )
+
+        result = stock_data_utils.clean_options_data(df)
+        assert len(result) == n
+        assert result["TTE (days)"].nunique() == 2
+
 
 class TestParquetRoundTrip:
     """Test parquet save/load round-trip."""
@@ -242,6 +269,23 @@ class TestDividendYield:
         monkeypatch.setattr(stock_data_utils.yf, "Ticker", lambda symbol: DummyTicker())
         y = stock_data_utils.fetch_dividend_yield("AAPL", price=100.0)
         assert abs(y - 0.02) < 1e-9
+
+
+class TestCorrelationMatrix:
+    """Test correlation estimation resiliency."""
+
+    def test_estimate_correlation_handles_fetch_failures(self, monkeypatch):
+        """History fetch failures should degrade to identity matrix."""
+        class BadTicker:
+            def __init__(self, symbol):
+                self.symbol = symbol
+
+            def history(self, period="1y", interval="1d"):
+                raise RuntimeError("network down")
+
+        monkeypatch.setattr(stock_data_utils.yf, "Ticker", BadTicker)
+        corr = stock_data_utils.estimate_correlation_matrix(["AAPL", "MSFT"])
+        np.testing.assert_allclose(corr, np.eye(2))
 
 
 class TestCacheStaleness:

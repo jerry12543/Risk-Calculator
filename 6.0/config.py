@@ -42,5 +42,6 @@ class RiskConfig:
 
     # Surface parallelism
     surface_max_workers: int = 4
+    fast_surface: bool = True
 
 DEFAULT_CONFIG = RiskConfig()

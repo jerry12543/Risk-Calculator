@@ -23,6 +23,7 @@ def iv_surface_to_call_prices(
     r: float,
     target_tte: float,
     q: float = 0.0,
+    fast_mode: bool = False,
     cfg: RiskConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """
@@ -92,14 +93,17 @@ def iv_surface_to_call_prices(
     k_max = S0 + half_range
     strikes = np.linspace(k_min, k_max, cfg.n_strike_grid)
 
-    # Pad strike-IV data with flat extension points to stabilize cubic at boundaries
-    dk = strikes_raw[-1] - strikes_raw[0]
-    strikes_padded = np.concatenate([[strikes_raw[0] - 0.1 * dk], strikes_raw, [strikes_raw[-1] + 0.1 * dk]])
-    ivs_padded = np.concatenate([[ivs_raw[0]], ivs_raw, [ivs_raw[-1]]])
-
     # Interpolate IV onto uniform grid (flat fill, no extrapolation)
-    f_iv = interp1d(strikes_padded, ivs_padded, kind='cubic',
-                    bounds_error=False, fill_value=(ivs_raw[0], ivs_raw[-1]))
+    if fast_mode:
+        f_iv = interp1d(strikes_raw, ivs_raw, kind='linear',
+                        bounds_error=False, fill_value=(ivs_raw[0], ivs_raw[-1]))
+    else:
+        # Pad strike-IV data with flat extension points to stabilize cubic at boundaries
+        dk = strikes_raw[-1] - strikes_raw[0]
+        strikes_padded = np.concatenate([[strikes_raw[0] - 0.1 * dk], strikes_raw, [strikes_raw[-1] + 0.1 * dk]])
+        ivs_padded = np.concatenate([[ivs_raw[0]], ivs_raw, [ivs_raw[-1]]])
+        f_iv = interp1d(strikes_padded, ivs_padded, kind='cubic',
+                        bounds_error=False, fill_value=(ivs_raw[0], ivs_raw[-1]))
     ivs_uniform = np.maximum(f_iv(strikes), 0.001)
 
     # Price European calls using vectorized Black-Scholes (replaces binomial loop)

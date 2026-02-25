@@ -307,34 +307,76 @@ def clean_options_data(options_data: pd.DataFrame) -> pd.DataFrame:
     options_data = options_data.dropna(subset=['mid', 'strike', 'type', 'expiration', 'bid', 'ask'])
     options_data = options_data[(options_data['TTE (days)'] > 0) & (options_data['mid'] > 0) & (options_data['strike'] > 0)]
 
-    # 3. Liquidity filtering (P1 Roadmap Items)
+    # 3. Liquidity filtering (P1 Roadmap Items), with guarded fallback.
     initial_count = len(options_data)
-    
-    # Filter 1: Zero-bid options
-    options_data = options_data[options_data['bid'] > 0]
-    
-    # Filter 2: Bid-Ask Spread > 50% of Mid
-    spread = options_data['ask'] - options_data['bid']
-    spread_ratio = spread / options_data['mid']
-    options_data = options_data[spread_ratio <= 0.50]
-    
-    # Filter 3: Minimum Volume (if column exists)
-    if 'volume' in options_data.columns:
-        options_data['volume'] = options_data['volume'].fillna(0)
-        options_data = options_data[options_data['volume'] >= 10]
-        
-    # Filter 4: Minimum Open Interest (if column exists)
-    if 'openInterest' in options_data.columns:
-        options_data['openInterest'] = options_data['openInterest'].fillna(0)
-        options_data = options_data[options_data['openInterest'] >= 100]
+    base_options = options_data.copy()
+
+    def _apply_liquidity_filters(
+        df: pd.DataFrame,
+        *,
+        spread_limit: float | None = 0.50,
+        min_volume: int | None = 10,
+        min_open_interest: int | None = 100,
+    ) -> pd.DataFrame:
+        out = df[df["bid"] > 0]
+        if spread_limit is not None:
+            spread = out["ask"] - out["bid"]
+            spread_ratio = spread / out["mid"]
+            out = out[spread_ratio <= spread_limit]
+        if min_volume is not None and "volume" in out.columns:
+            out = out.copy()
+            out["volume"] = out["volume"].fillna(0)
+            out = out[out["volume"] >= min_volume]
+        if min_open_interest is not None and "openInterest" in out.columns:
+            out = out.copy()
+            out["openInterest"] = out["openInterest"].fillna(0)
+            out = out[out["openInterest"] >= min_open_interest]
+        return out
+
+    options_data = _apply_liquidity_filters(base_options)
+
+    # Older cache snapshots can have stale liquidity columns that wipe out nearly all rows.
+    # For large chains only, relax non-price filters so downstream IV surface construction can proceed.
+    min_rows_for_stability = max(10, int(initial_count * 0.08))
+    if initial_count >= 50 and len(options_data) < min_rows_for_stability:
+        relaxed = _apply_liquidity_filters(
+            base_options,
+            spread_limit=0.50,
+            min_volume=None,
+            min_open_interest=None,
+        )
+        if len(relaxed) > len(options_data):
+            logger.warning(
+                "[clean_options_data] Strict liquidity filters retained %s/%s rows; "
+                "relaxing volume/openInterest to retain %s rows.",
+                len(options_data), initial_count, len(relaxed),
+            )
+            options_data = relaxed
+
+    if initial_count >= 50 and len(options_data) < min_rows_for_stability:
+        relaxed_spread = _apply_liquidity_filters(
+            base_options,
+            spread_limit=1.00,
+            min_volume=None,
+            min_open_interest=None,
+        )
+        if len(relaxed_spread) > len(options_data):
+            logger.warning(
+                "[clean_options_data] Still sparse after first fallback (%s rows); "
+                "relaxing spread cap to 100%% to retain %s rows.",
+                len(options_data), len(relaxed_spread),
+            )
+            options_data = relaxed_spread
 
     filtered_count = initial_count - len(options_data)
     if filtered_count > 0:
         logger.info(f"[clean_options_data] Filtered out {filtered_count} illiquid/invalid options from {initial_count} total.")
 
     # 4. Final formatting
-    options_data = options_data[['strike', 'mid', 'type', 'TTE (days)', 'expiration']]
+    options_data = options_data[['strike', 'mid', 'type', 'TTE (days)', 'expiration']].copy()
     options_data['expiration'] = pd.to_datetime(options_data['expiration'])
+    if not isinstance(options_data['type'].dtype, pd.CategoricalDtype):
+        options_data['type'] = options_data['type'].astype('category')
     options_data['type'] = options_data['type'].cat.remove_unused_categories()
     logger.info("[clean_options_data] Options data processing complete.")
     return options_data.reset_index(drop=True)
@@ -367,8 +409,13 @@ def estimate_correlation_matrix(
     # Fetch historical close prices
     log_returns = {}
     for sym in symbols:
-        ticker = yf.Ticker(sym)
-        hist = ticker.history(period=period, interval=interval)
+        try:
+            ticker = yf.Ticker(sym)
+            hist = ticker.history(period=period, interval=interval)
+        except Exception as e:
+            logger.warning(f"[estimate_correlation_matrix] Failed to fetch history for {sym}: {e}. Using 0 correlation.")
+            log_returns[sym] = None
+            continue
         if hist.empty or len(hist) < 20:
             logger.warning(f"[estimate_correlation_matrix] Insufficient history for {sym}, using 0 correlation.")
             log_returns[sym] = None
@@ -377,7 +424,12 @@ def estimate_correlation_matrix(
         log_returns[sym] = np.log(prices / prices.shift(1)).dropna()
 
     # Build aligned DataFrame of returns
-    returns_df = pd.DataFrame(log_returns).dropna()
+    valid_returns = {sym: series for sym, series in log_returns.items() if series is not None}
+    if len(valid_returns) < 2:
+        logger.warning("[estimate_correlation_matrix] Insufficient valid return series, returning identity matrix.")
+        return np.eye(n)
+
+    returns_df = pd.DataFrame(valid_returns).dropna()
 
     if len(returns_df) < 20:
         logger.warning("[estimate_correlation_matrix] Insufficient overlapping data, returning identity matrix.")

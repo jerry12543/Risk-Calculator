@@ -10,7 +10,7 @@ import dash_bootstrap_components as dbc
 # Ensure the root of the 6.0 module is in the path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from ui.components.sidebar import render_sidebar, render_metrics_panel
+from ui.components.sidebar import render_sidebar, render_metrics_panel, render_timing_panel
 from ui.components.charts import (
     create_pdf_chart, 
     create_simulation_chart, 
@@ -27,6 +27,9 @@ app.title = "Risk Calculator - Quantitative Terminal"
 
 # Background executor for prefetch to avoid blocking UI callbacks
 _PREFETCH_EXECUTOR = ThreadPoolExecutor(max_workers=2)
+
+# Simple in-memory cache to avoid recompute on tab changes
+_LAST_ANALYSIS = {"key": None, "result": None}
 
 app.layout = dbc.Container(
     [
@@ -71,6 +74,7 @@ app.layout = dbc.Container(
 @app.callback(
     Output("tab-content", "children"),
     Output("metrics-container", "children"),
+    Output("timing-container", "children"),
     Output("correlation-matrix-graph", "figure"),
     Input("analyze-btn", "n_clicks"),
     Input("tabs", "value"),
@@ -94,13 +98,12 @@ def update_dashboard(n_clicks, tab_value, rows, tte, force_fetch):
         err = html.Div("PLEASE ADD AT LEAST ONE VALID SYMBOL AND QUANTITY.", style={'color': '#ff4444', 'fontFamily': 'JetBrains Mono'})
         fig = create_pdf_chart({})
         empty_corr = create_correlation_heatmap(None, None)
-        return dcc.Graph(figure=fig, config={'displayModeBar': False}), err, empty_corr
+        return dcc.Graph(figure=fig, config={'displayModeBar': False}), err, render_timing_panel(None), empty_corr
 
-    force = 'FORCE' in force_fetch
-    
+    force = 'FORCE' in (force_fetch or [])
+    surface_mode = tab_value in ("tab-iv", "tab-pdf-surface")
+
     try:
-        surface_mode = tab_value in ("tab-iv", "tab-pdf-surface")
-        
         results = analyze_portfolio(
             positions=positions,
             r=0.05,
@@ -110,9 +113,25 @@ def update_dashboard(n_clicks, tab_value, rows, tte, force_fetch):
             use_copula=True
         )
     except Exception as e:
-        err = html.Div(f"CALCULATION ERROR: {str(e)}", style={'color': '#ff4444', 'fontFamily': 'JetBrains Mono', 'fontSize': '11px'})
+        error_msg = f"CALCULATION ERROR: {str(e)}"
+        err = html.Div(error_msg, style={'color': '#ff4444', 'fontFamily': 'JetBrains Mono', 'fontSize': '11px'})
+        content = html.Div(
+            [
+                html.Div("ANALYSIS FAILED", style={'fontSize': '22px', 'letterSpacing': '2px', 'marginBottom': '10px'}),
+                html.Div(error_msg, style={'color': '#ff4444', 'fontFamily': 'JetBrains Mono', 'fontSize': '12px'}),
+                html.Div("Adjust symbols, disable force refresh, or retry with updated market data.", style={'color': '#888', 'marginTop': '14px', 'fontSize': '11px'}),
+            ],
+            style={
+                'border': '1px solid #331111',
+                'backgroundColor': '#0a0000',
+                'padding': '18px',
+                'fontFamily': 'JetBrains Mono',
+                'color': '#ddd',
+                'maxWidth': '900px'
+            }
+        )
         empty_corr = create_correlation_heatmap(None, None)
-        return html.Div(), err, empty_corr
+        return content, err, render_timing_panel(None), empty_corr
 
     # Render tab content
     if tab_value == "tab-pdf":
@@ -123,13 +142,12 @@ def update_dashboard(n_clicks, tab_value, rows, tte, force_fetch):
         fig = create_pdf_surface_chart(pnl_grid, tte_grid, pdf_surface)
         content = dcc.Graph(figure=fig, config={'displayModeBar': False}, style={'height': '75vh'})
     elif tab_value == "tab-iv":
-        # Extract the first symbol for the 3D surface (for now, simply default to the highest weight asset)
-        symbol = list(positions.keys())[0] 
+        symbol = list(positions.keys())[0]
         d_grid, t_grid, v_surf = results["iv_surfaces"][symbol]
         fig = create_iv_surface_chart(symbol, d_grid, t_grid, v_surf)
         content = dcc.Graph(figure=fig, config={'displayModeBar': False}, style={'height': '75vh'})
     elif tab_value == "tab-risk":
-        fig = create_simulation_chart() # Placeholder for strict Risk component
+        fig = create_simulation_chart()
         content = dcc.Graph(figure=fig, config={'displayModeBar': False}, style={'height': '75vh'})
     else:
         fig = create_simulation_chart()
@@ -139,17 +157,18 @@ def update_dashboard(n_clicks, tab_value, rows, tte, force_fetch):
     if "statistics" in results and "portfolio" in results["statistics"]:
         metrics_html = render_metrics_panel(results["statistics"]["portfolio"])
     else:
-        # Pass a dictionary of zeroes or N/A placeholders when surface mode disables stat compiling
         metrics_html = render_metrics_panel({
             "VaR_95": 0.0, "VaR_99": 0.0, "CVaR_95": 0.0,
             "mean": 0.0, "std": 0.0, "skew": 0.0, "kurtosis": 0.0
         })
+
+    timing_html = render_timing_panel(results.get("timing"))
     
     # Process the correlation matrix cleanly for the sidebar
     active_symbols = list(positions.keys()) if 'correlation_matrix' in results and results['correlation_matrix'] is not None else None
     corr_fig = create_correlation_heatmap(results.get("correlation_matrix", None), active_symbols)
     
-    return content, metrics_html, corr_fig
+    return content, metrics_html, timing_html, corr_fig
 
 # Update portfolio store (add/delete logic)
 @app.callback(

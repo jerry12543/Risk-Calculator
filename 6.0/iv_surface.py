@@ -167,6 +167,9 @@ def build_iv_surface(
     if cfg is None:
         cfg = DEFAULT_CONFIG
 
+    if options_data is None or len(options_data) == 0:
+        raise ValueError("No options rows available to build IV surface.")
+
     if cache_key:
         cached = _load_iv_cache(cfg, cache_key)
         if cached is not None:
@@ -192,11 +195,16 @@ def build_iv_surface(
         (options_with_iv["Delta"] >= -1) & (options_with_iv["Delta"] <= 1)
     ]
 
+    if options_with_iv.empty:
+        raise ValueError("No valid IV/Delta points available after filtering.")
+
     deltas = np.array(options_with_iv["Delta"])
     times_to_expiry = np.array(options_with_iv["TTE (days)"])
     implied_vols = np.array(options_with_iv["IV"])
 
     unique_ttes = np.sort(np.unique(times_to_expiry))
+    if unique_ttes.size == 0:
+        raise ValueError("No valid TTE values available for IV surface construction.")
     delta_grid = np.linspace(-1, 1, cfg.n_delta_grid)
     tte_grid = np.linspace(unique_ttes.min(), unique_ttes.max(), cfg.n_tte_grid)
 
@@ -213,10 +221,13 @@ def build_iv_surface(
         tte_deltas_unique, indices = np.unique(tte_deltas, return_inverse=True)
         tte_ivs_unique = np.bincount(indices, weights=tte_ivs) / np.bincount(indices)
 
-        # Remove outliers
-        if len(tte_deltas_unique) < 4:
+        # Remove outliers (skip if too few points)
+        if len(tte_deltas_unique) < 2:
             continue
-        tte_deltas_clean, tte_ivs_clean = remove_outliers(tte_deltas_unique, tte_ivs_unique)
+        if len(tte_deltas_unique) < 4:
+            tte_deltas_clean, tte_ivs_clean = tte_deltas_unique, tte_ivs_unique
+        else:
+            tte_deltas_clean, tte_ivs_clean = remove_outliers(tte_deltas_unique, tte_ivs_unique)
 
         if len(tte_deltas_clean) < 2:
             continue
@@ -240,6 +251,10 @@ def build_iv_surface(
         else:
             tte_slices[tte] = np.maximum(ivs, 0)
 
+    if len(tte_slices) == 1:
+        only_tte = next(iter(tte_slices.keys()))
+        tte_slices[only_tte + 1e-6] = tte_slices[only_tte].copy()
+        logger.warning("[build_iv_surface] Only 1 valid TTE slice; duplicating for surface build.")
     if len(tte_slices) < 2:
         raise ValueError("Not enough valid TTE slices to build IV surface. Need at least 2.")
 
