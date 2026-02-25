@@ -1,6 +1,7 @@
 """Top-level orchestrator for portfolio risk-neutral PDF analysis."""
 
 import numpy as np
+import time
 trapz = getattr(np, 'trapezoid', getattr(np, 'trapz', None))
 
 import logging
@@ -386,9 +387,8 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
         logger.info(f"[analyze_portfolio] Building PDF surface for {symbol} across {n_tte_steps} TTEs...")
 
         # First pass: extract raw PDFs at each TTE to find global return range
-        raw_slices = []
-        for tte in tte_values:
-            effective_tte = max(tte_grid.min(), min(tte, tte_grid.max()))
+        def _compute_slice(tte_val: float):
+            effective_tte = max(tte_grid.min(), min(tte_val, tte_grid.max()))
             try:
                 r_tte = rate_for_tte(effective_tte, r, yield_curve)
                 strikes, call_prices = pdf.iv_surface_to_call_prices(
@@ -400,10 +400,20 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
                     T = effective_tte / 365.0
                     target_mean = (r_tte - q + equity_risk_premium) * T
                     returns, pdf_returns = pdf.adjust_pdf_physical(returns, pdf_returns, target_mean)
-                raw_slices.append((returns, pdf_returns))
+                return returns, pdf_returns
             except Exception as e:
-                logger.warning(f"[analyze_portfolio] Failed PDF at TTE={tte:.0f}d for {symbol}: {e}")
-                raw_slices.append(None)
+                logger.warning(f"[analyze_portfolio] Failed PDF at TTE={tte_val:.0f}d for {symbol}: {e}")
+                return None
+
+        t0 = time.perf_counter()
+        if cfg and cfg.surface_max_workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=cfg.surface_max_workers) as executor:
+                raw_slices = list(executor.map(_compute_slice, tte_values))
+        else:
+            raw_slices = [_compute_slice(tte) for tte in tte_values]
+        if cfg and cfg.enable_timing:
+            logger.info(f"[timing] {symbol} raw PDF slices: {(time.perf_counter() - t0):.3f}s")
 
         # Second pass: ensure all slices are exactly 500 points wide for the 2D parametric mesh
         pdf_slices = []
@@ -435,13 +445,11 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
     logger.info(f"[analyze_portfolio] Building portfolio PDF surface across {n_tte_steps} TTEs...")
 
     # First pass: compute raw portfolio PDFs at each TTE
-    raw_port_slices = []
-    for t_idx, tte in enumerate(tte_values):
+    def _compute_port_slice(t_idx: int, tte_val: float):
         stock_pdfs_at_tte = {}
         for symbol in symbols:
             _, ret_mat, pdf_mat = stock_surfaces[symbol]
             stock_pdfs_at_tte[symbol] = (ret_mat[t_idx], pdf_mat[t_idx])
-
         try:
             if len(symbols) == 1:
                 sym = symbols[0]
@@ -462,10 +470,20 @@ def _build_surface(positions, prices, iv_surfaces, r, tte_range, n_tte_steps,
                     correlation_matrix=correlation_matrix,
                     cfg=cfg,
                 )
-            raw_port_slices.append((pnl, ppdf))
+            return pnl, ppdf
         except Exception as e:
-            logger.warning(f"[analyze_portfolio] Failed portfolio PDF at TTE={tte:.0f}d: {e}")
-            raw_port_slices.append(None)
+            logger.warning(f"[analyze_portfolio] Failed portfolio PDF at TTE={tte_val:.0f}d: {e}")
+            return None
+
+    t1 = time.perf_counter()
+    if cfg and cfg.surface_max_workers > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=cfg.surface_max_workers) as executor:
+            raw_port_slices = list(executor.map(lambda args: _compute_port_slice(args[0], args[1]), list(enumerate(tte_values))))
+    else:
+        raw_port_slices = [_compute_port_slice(t_idx, tte) for t_idx, tte in enumerate(tte_values)]
+    if cfg and cfg.enable_timing:
+        logger.info(f"[timing] Portfolio PDF slices: {(time.perf_counter() - t1):.3f}s")
 
     # Second pass: ensure exactly 500 points wide for the 2D parametric mesh
     port_slices_pnl = []

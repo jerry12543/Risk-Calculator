@@ -8,6 +8,7 @@ class RiskConfig:
     # Data Pipeline
     cache_ttl_minutes: int = 60
     max_fetch_workers: int = 10
+    enable_timing: bool = False
 
     # Binomial Tree Model
     n_steps: int = 100
@@ -38,5 +39,8 @@ class RiskConfig:
     iv_cache_enabled: bool = True
     iv_cache_ttl_minutes: int = 120
     iv_cache_dir: str = "data/iv_cache"
+
+    # Surface parallelism
+    surface_max_workers: int = 4
 
 DEFAULT_CONFIG = RiskConfig()

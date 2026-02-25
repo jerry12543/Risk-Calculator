@@ -1,7 +1,6 @@
 # Plan
-- [x] Implement faster delta->strike mapping to speed IV surface generation.
-- [x] Add IV cache directory to gitignore.
+- [x] Add timing logs for surface generation and parallelize per-TTE slices.
 - [x] Re-run tests in `risk-calculator` conda environment.
 
 # Review
-- [x] IV surface perf improved; tests pass.
+- [x] Timing + parallel surface generation shipped; tests pass.
