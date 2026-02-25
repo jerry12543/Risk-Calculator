@@ -18,10 +18,15 @@ from ui.components.charts import (
     create_correlation_heatmap,
     create_pdf_surface_chart
 )
-from portfolio import analyze_portfolio
+from portfolio import analyze_portfolio, prefetch_iv_surfaces
+from iv_surface import purge_iv_cache_for_symbol
+from concurrent.futures import ThreadPoolExecutor
 
 app = dash.Dash(__name__, external_stylesheets=[dbc.themes.BOOTSTRAP])
 app.title = "Risk Calculator - Quantitative Terminal"
+
+# Background executor for prefetch to avoid blocking UI callbacks
+_PREFETCH_EXECUTOR = ThreadPoolExecutor(max_workers=2)
 
 app.layout = dbc.Container(
     [
@@ -182,6 +187,35 @@ def update_portfolio_store(add_clicks, delete_clicks, symbol, qty, current_data)
         current_data = [item for item in current_data if item['Symbol'] != symbol_to_delete]
         
     return current_data
+
+
+@app.callback(
+    Output("prefetch-status", "children"),
+    Output("prefetch-symbols", "data"),
+    Input("portfolio-store", "data"),
+    State("prefetch-symbols", "data"),
+    State("force-fetch-check", "value"),
+)
+def prefetch_on_portfolio_change(rows, prev_symbols, force_fetch):
+    symbols = []
+    for row in (rows or []):
+        sym = row.get("Symbol")
+        if sym and str(sym).strip():
+            symbols.append(str(sym).strip().upper())
+
+    prev = set(prev_symbols or [])
+    curr = set(symbols)
+    added = sorted(curr - prev)
+    removed = sorted(prev - curr)
+    force = "FORCE" in (force_fetch or [])
+
+    for sym in removed:
+        purge_iv_cache_for_symbol(sym)
+
+    if added:
+        _PREFETCH_EXECUTOR.submit(prefetch_iv_surfaces, added, 0.05, force, None, None, None)
+
+    return f"prefetch: +{len(added)} -{len(removed)}", sorted(curr)
 
 # Clear inputs after add
 @app.callback(

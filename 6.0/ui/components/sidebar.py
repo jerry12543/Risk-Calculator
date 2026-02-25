@@ -20,6 +20,7 @@ def render_sidebar():
         html.Div("PORTFOLIO", className="section-label"),
         
         dcc.Store(id='portfolio-store', data=default_portfolio.to_dict('records')),
+        dcc.Store(id='prefetch-symbols', data=[]),
         
         # Dynamic List Container
         html.Div(id='portfolio-list-container', style={'marginBottom': '10px'}),
@@ -116,6 +117,10 @@ def render_sidebar():
             type="dot",
             color="#fff",
             children=[html.Div(id="loading-output")]
+        ),
+        html.Div(
+            id="prefetch-status",
+            style={'color': '#555', 'fontFamily': 'JetBrains Mono', 'fontSize': '10px', 'marginTop': '8px'}
         )
     ])
 

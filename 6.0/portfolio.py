@@ -130,7 +130,9 @@ def analyze_portfolio(
 
         logger.info(f"[analyze_portfolio] Building IV surface for {symbol}...")
         try:
-            cache_key = compute_iv_cache_key(options_data, S0=S0, r=r, q=q, yield_curve=yield_curve, cfg=cfg)
+            cache_key = compute_iv_cache_key(
+                options_data, S0=S0, r=r, q=q, yield_curve=yield_curve, symbol=symbol, cfg=cfg
+            )
         except Exception:
             cache_key = None
         delta_grid, tte_grid, vol_surface = iv_surface.build_iv_surface(
@@ -167,6 +169,65 @@ def analyze_portfolio(
         ))
 
     return result
+
+
+def prefetch_iv_surfaces(
+    symbols: list[str],
+    r: float,
+    force_fetch: bool = False,
+    yield_curve: dict[float, float] | list[tuple[float, float]] | None = None,
+    dividend_yields: dict[str, float] | None = None,
+    cfg: RiskConfig | None = None,
+) -> dict[str, str | None]:
+    """Prefetch IV surfaces for a list of symbols, populating the cache."""
+    if cfg is None:
+        cfg = DEFAULT_CONFIG
+    if not symbols:
+        return {}
+
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _fetch(sym: str):
+        return (
+            sym,
+            stock_data_utils.fetch_stock_price(sym, force=force_fetch, cfg=cfg),
+            stock_data_utils.fetch_options_data(sym, process=True, force=force_fetch, cfg=cfg),
+        )
+
+    fetch_results = {}
+    with ThreadPoolExecutor(max_workers=min(len(symbols), cfg.max_fetch_workers)) as executor:
+        futures = {executor.submit(_fetch, symbol): symbol for symbol in symbols}
+        for future in as_completed(futures):
+            sym = futures[future]
+            try:
+                sym, S0, options_data = future.result()
+            except Exception as e:
+                logger.error(f"[prefetch_iv_surfaces] Fetch failed for {sym}: {e}")
+                continue
+            fetch_results[sym] = (S0, options_data)
+
+    cache_keys = {}
+    for symbol in symbols:
+        if symbol not in fetch_results:
+            cache_keys[symbol] = None
+            continue
+        S0, options_data = fetch_results[symbol]
+        if dividend_yields and symbol in dividend_yields:
+            q = float(dividend_yields[symbol])
+        else:
+            q = stock_data_utils.fetch_dividend_yield(symbol, price=S0, force=force_fetch, cfg=cfg)
+        try:
+            cache_key = compute_iv_cache_key(
+                options_data, S0=S0, r=r, q=q, yield_curve=yield_curve, symbol=symbol, cfg=cfg
+            )
+        except Exception:
+            cache_key = None
+        iv_surface.build_iv_surface(
+            options_data, S0=S0, r=r, q=q, yield_curve=yield_curve,
+            cache_key=cache_key, cfg=cfg
+        )
+        cache_keys[symbol] = cache_key
+    return cache_keys
 
 
 def analyze_scenarios(

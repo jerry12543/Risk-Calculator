@@ -9,6 +9,7 @@ from scipy.signal import savgol_filter
 from scipy.stats import iqr
 import logging
 from pathlib import Path
+import shutil
 import json
 from datetime import datetime, timezone, timedelta
 import hashlib
@@ -82,6 +83,7 @@ def compute_iv_cache_key(
     r: float,
     q: float,
     yield_curve: dict[float, float] | list[tuple[float, float]] | None,
+    symbol: str | None,
     cfg: RiskConfig,
 ) -> str:
     """Compute a stable cache key from data and config."""
@@ -110,7 +112,25 @@ def compute_iv_cache_key(
             sort_keys=True,
         ).encode("utf-8")
     )
-    return h.hexdigest()
+    digest = h.hexdigest()
+    if symbol:
+        return f"{symbol.upper()}/{digest}"
+    return digest
+
+
+def purge_iv_cache_for_symbol(symbol: str, cfg: RiskConfig | None = None) -> int:
+    """Delete cached IV surfaces for a symbol. Returns files removed."""
+    if cfg is None:
+        cfg = DEFAULT_CONFIG
+    root = Path(cfg.iv_cache_dir)
+    if not root.is_absolute():
+        root = Path(__file__).resolve().parent / root
+    sym_dir = root / symbol.upper()
+    if not sym_dir.exists():
+        return 0
+    count = sum(1 for _ in sym_dir.rglob("*.npz"))
+    shutil.rmtree(sym_dir, ignore_errors=True)
+    return count
 
 
 def build_iv_surface(

@@ -53,12 +53,9 @@ def iv_surface_to_call_prices(
     T = target_tte / 365.0
 
     # Interpolate IV surface at target TTE (flat boundary, no extrapolation)
-    iv_at_target = np.zeros(len(delta_grid))
-    for i in range(len(delta_grid)):
-        col = vol_surface[:, i]
-        f = interp1d(tte_grid, col, kind='linear',
-                     bounds_error=False, fill_value=(col[0], col[-1]))
-        iv_at_target[i] = max(f(target_tte), 0.001)
+    f_tte = interp1d(tte_grid, vol_surface, axis=0, kind='linear',
+                     bounds_error=False, fill_value=(vol_surface[0], vol_surface[-1]))
+    iv_at_target = np.maximum(f_tte(target_tte), 0.001)
 
     # Use call deltas in a reasonable range for strike mapping
     # Very high delta (~1) maps to near-zero strikes (deep ITM), distorting tails
@@ -67,19 +64,13 @@ def iv_surface_to_call_prices(
     call_deltas = delta_grid[call_mask]
     call_ivs = iv_at_target[call_mask]
 
-    # Map each delta to a strike price
+    # Map each delta to a strike price (closed-form from BS call delta)
     logger.info(f"[iv_surface_to_call_prices] Mapping {len(call_deltas)} deltas to strikes...")
-    strike_iv_pairs = []
-    for delta, iv in zip(call_deltas, call_ivs):
-        model = option_calculations.binomial_model(
-            S0=S0, K=S0, T=T, r=r, sigma=float(iv), N=cfg.n_steps,
-            q=q, option_type='call', american=False
-        )
-        try:
-            strike = model.DeltaToStrike(float(delta), tolerance=1e-2)
-            strike_iv_pairs.append((strike, float(iv)))
-        except Exception:
-            continue
+    eps = 1e-8
+    delta_adj = np.clip(call_deltas * np.exp(q * T), eps, 1 - eps)
+    z = norm.ppf(delta_adj)
+    strikes_raw = S0 * np.exp((r - q + 0.5 * call_ivs**2) * T - call_ivs * np.sqrt(T) * z)
+    strike_iv_pairs = list(zip(strikes_raw, call_ivs))
 
     if len(strike_iv_pairs) < 4:
         raise ValueError("Not enough valid delta-to-strike mappings to build call price curve.")
